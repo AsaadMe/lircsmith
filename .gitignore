@@ -1,0 +1,22 @@
+# Compiled binaries & release artifacts
+/lircsmith
+lircsmith-linux-*
+*.exe
+*.dll
+*.so
+*.dylib
+/dist/
+
+# Go test & temporary files
+*.test
+*.out
+*.tmp
+*.bak
+
+# Editor & OS files
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db

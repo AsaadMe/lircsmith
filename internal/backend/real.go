@@ -1,0 +1,273 @@
+package backend
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"lircsmith/internal/config"
+)
+
+// RealBackend interacts with local irw, mode2, irrecord, and systemctl.
+type RealBackend struct {
+	cfg config.Config
+}
+
+func NewReal(cfg config.Config) *RealBackend {
+	return &RealBackend{cfg: cfg}
+}
+
+func (b *RealBackend) IsMock() bool { return false }
+
+func (b *RealBackend) SimulateEvent(IREvent) {}
+
+// StreamAll listens to both decoded (irw) and raw (mode2) streams concurrently
+// without stopping lircd, coalescing raw mode2 pulse/space bursts cleanly.
+func (b *RealBackend) StreamAll(ctx context.Context) (<-chan IREvent, error) {
+	out := make(chan IREvent, 64)
+	var wg sync.WaitGroup
+
+	// 1. Decoded stream via irw
+	irwCmd := exec.CommandContext(ctx, "irw")
+	irwOut, irwErr := irwCmd.StdoutPipe()
+	if irwErr == nil && irwCmd.Start() == nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer irwCmd.Wait()
+			scanner := bufio.NewScanner(irwOut)
+			for scanner.Scan() {
+				line := strings.TrimSpace(scanner.Text())
+				if line == "" {
+					continue
+				}
+				select {
+				case out <- parseIrwLine(line):
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	} else {
+		out <- IREvent{
+			Timestamp: time.Now(),
+			Kind:      EventStatus,
+			RawLine:   "irw unavailable (is lircd running?)",
+		}
+	}
+
+	// 2. Raw stream via mode2 (non-blocking if /dev/lirc0 is held exclusively by lircd)
+	mode2Cmd := exec.CommandContext(ctx, "mode2", "-d", b.cfg.Device)
+	mode2Out, mode2Err := mode2Cmd.StdoutPipe()
+	if mode2Err == nil {
+		mode2Cmd.Stderr = mode2Cmd.Stdout
+		if mode2Cmd.Start() == nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer mode2Cmd.Wait()
+				b.coalesceMode2(ctx, mode2Out, out)
+			}()
+		}
+	}
+
+	go func() {
+		wg.Wait()
+		close(out)
+	}()
+
+	return out, nil
+}
+
+// coalesceMode2 groups rapid pulse/space lines from a single button press into
+// one concise raw event after 80ms of silence, avoiding UI log flooding.
+func (b *RealBackend) coalesceMode2(ctx context.Context, r io.Reader, out chan<- IREvent) {
+	lines := make(chan string, 128)
+	go func() {
+		defer close(lines)
+		scanner := bufio.NewScanner(r)
+		for scanner.Scan() {
+			lines <- strings.TrimSpace(scanner.Text())
+		}
+	}()
+
+	var burst []string
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
+
+	flush := func() {
+		if len(burst) == 0 {
+			return
+		}
+		preview := burst
+		if len(preview) > 4 {
+			preview = preview[:4]
+		}
+		summary := fmt.Sprintf("%d signals (%s ...)", len(burst), strings.Join(preview, " · "))
+		select {
+		case out <- IREvent{
+			Timestamp: time.Now(),
+			Kind:      EventRaw,
+			RawLine:   summary,
+		}:
+		case <-ctx.Done():
+		}
+		burst = nil
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case line, ok := <-lines:
+			if !ok {
+				flush()
+				return
+			}
+			if line == "" {
+				continue
+			}
+			// Ignore initial mode2 header lines ("Using driver ..."), surface busy error once.
+			if strings.HasPrefix(line, "Using ") {
+				continue
+			}
+			if strings.Contains(line, "Cannot open") || strings.Contains(line, "busy") || strings.Contains(line, "Permission") {
+				select {
+				case out <- IREvent{
+					Timestamp: time.Now(),
+					Kind:      EventStatus,
+					RawLine:   "Raw mode2 skipped (" + line + ")",
+				}:
+				case <-ctx.Done():
+				}
+				return
+			}
+			burst = append(burst, line)
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(80 * time.Millisecond)
+		case <-timer.C:
+			flush()
+		}
+	}
+}
+
+func parseIrwLine(line string) IREvent {
+	// Standard irw format: <hexcode> <repeat> <button> <remote>
+	fields := strings.Fields(line)
+	ev := IREvent{
+		Timestamp: time.Now(),
+		Kind:      EventDecoded,
+		RawLine:   line,
+	}
+	if len(fields) >= 4 {
+		ev.Code = "0x" + strings.TrimPrefix(fields[0], "00000000")
+		rep, _ := strconv.Atoi(fields[1])
+		ev.Repeat = rep
+		ev.Button = fields[2]
+		ev.Remote = fields[3]
+	}
+	return ev
+}
+
+func (b *RealBackend) RunIrrecord(ctx context.Context, outputPath string) (<-chan string, func(string) error, error) {
+	wasActive := isSystemdActive("lircd")
+	if wasActive {
+		_ = exec.Command("systemctl", "stop", "lircd").Run()
+	}
+
+	cmd := exec.CommandContext(ctx, "irrecord", "-d", b.cfg.Device, outputPath)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		if wasActive {
+			_ = exec.Command("systemctl", "start", "lircd").Run()
+		}
+		return nil, nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		if wasActive {
+			_ = exec.Command("systemctl", "start", "lircd").Run()
+		}
+		return nil, nil, err
+	}
+	cmd.Stderr = cmd.Stdout
+
+	if err := cmd.Start(); err != nil {
+		if wasActive {
+			_ = exec.Command("systemctl", "start", "lircd").Run()
+		}
+		return nil, nil, fmt.Errorf("start irrecord: %w", err)
+	}
+
+	outCh := make(chan string, 64)
+	var mu sync.Mutex
+	sendInput := func(input string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		_, err := io.WriteString(stdin, input+"\n")
+		return err
+	}
+
+	go func() {
+		defer close(outCh)
+		defer func() {
+			_ = cmd.Wait()
+			if wasActive {
+				_ = exec.Command("systemctl", "start", "lircd").Run()
+			}
+		}()
+
+		scanner := bufio.NewScanner(stdout)
+		for scanner.Scan() {
+			select {
+			case outCh <- scanner.Text():
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	return outCh, sendInput, nil
+}
+
+func (b *RealBackend) GetStatus() ServiceStatus {
+	_, devErr := os.Stat(b.cfg.Device)
+	_, mpvErr := os.Stat(b.cfg.MpvSocket)
+	return ServiceStatus{
+		IsMock:          false,
+		LircdActive:     isSystemdActive("lircd"),
+		IrexecActive:    isSystemdActive("irexec"),
+		DeviceExists:    devErr == nil,
+		MpvSocketExists: mpvErr == nil,
+	}
+}
+
+func (b *RealBackend) RestartService(name string) error {
+	out, err := exec.Command("systemctl", "restart", name).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("systemctl restart %s: %v (%s)", name, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (b *RealBackend) RunCommand(cmdStr string) (string, error) {
+	out, err := exec.Command("sh", "-c", cmdStr).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func isSystemdActive(name string) bool {
+	return exec.Command("systemctl", "is-active", "--quiet", name).Run() == nil
+}

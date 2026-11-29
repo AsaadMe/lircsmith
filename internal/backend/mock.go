@@ -1,0 +1,115 @@
+package backend
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// MockBackend simulates LIRC hardware and systemd services for VM development.
+type MockBackend struct {
+	mu           sync.Mutex
+	lircdActive  bool
+	irexecActive bool
+	listeners    map[int]chan IREvent
+	nextID       int
+}
+
+func NewMock() *MockBackend {
+	return &MockBackend{
+		lircdActive:  true,
+		irexecActive: true,
+		listeners:    make(map[int]chan IREvent),
+	}
+}
+
+func (m *MockBackend) IsMock() bool { return true }
+
+func (m *MockBackend) SimulateEvent(ev IREvent) {
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, ch := range m.listeners {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
+// StreamAll streams both simulated decoded and raw IR events on a single channel.
+func (m *MockBackend) StreamAll(ctx context.Context) (<-chan IREvent, error) {
+	ch := make(chan IREvent, 32)
+	m.mu.Lock()
+	id := m.nextID
+	m.nextID++
+	m.listeners[id] = ch
+	m.mu.Unlock()
+
+	out := make(chan IREvent, 32)
+	go func() {
+		defer close(out)
+		defer func() {
+			m.mu.Lock()
+			delete(m.listeners, id)
+			m.mu.Unlock()
+		}()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev := <-ch:
+				out <- ev
+			}
+		}
+	}()
+	return out, nil
+}
+
+func (m *MockBackend) RunIrrecord(ctx context.Context, outputPath string) (<-chan string, func(string) error, error) {
+	out := make(chan string, 16)
+	go func() {
+		defer close(out)
+		out <- "[MOCK irrecord] Output target: " + outputPath
+		out <- "[MOCK irrecord] Press RETURN to start recording..."
+		<-ctx.Done()
+	}()
+	send := func(input string) error {
+		select {
+		case out <- fmt.Sprintf("[MOCK input] %q received", input):
+		default:
+		}
+		return nil
+	}
+	return out, send, nil
+}
+
+func (m *MockBackend) GetStatus() ServiceStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return ServiceStatus{
+		IsMock:          true,
+		LircdActive:     m.lircdActive,
+		IrexecActive:    m.irexecActive,
+		DeviceExists:    true,
+		MpvSocketExists: true,
+	}
+}
+
+func (m *MockBackend) RestartService(name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if name == "lircd" {
+		m.lircdActive = true
+	} else if name == "irexec" {
+		m.irexecActive = true
+	}
+	return nil
+}
+
+func (m *MockBackend) RunCommand(cmd string) (string, error) {
+	return fmt.Sprintf("[MOCK] Executed: %s", cmd), nil
+}
