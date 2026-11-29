@@ -15,3 +15,24 @@ begin
     button = KEY_ENTER
     config = if [ -e /tmp/mpvsocket ]; then echo '{"command": ["cycle", "pause"] }' | socat - /tmp/mpvsocket; fi
 end
+
+begin
+    prog = irexec
+    remote = sharp
+    button = KEY_MENU
+    config = if [ -e /tmp/mpvsocket ]; then echo '{"command": ["cycle", "pause"] }' | socat - /tmp/mpvsocket; fi
+end
+
+begin
+    prog = irexec
+    remote = sharp
+    button = KEY_UP
+    config = if [ -e /tmp/mpvsocket ]; then echo '{"command": ["add", "volume", 5] }' | socat - /tmp/mpvsocket; fi
+end
+
+begin
+    prog = irexec
+    remote = sharp
+    button = KEY_DOWN
+    config = ls
+end

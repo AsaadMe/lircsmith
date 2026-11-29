@@ -84,4 +84,15 @@ func TestParseAndSaveRoundTrip(t *testing.T) {
 	if len(reloaded) != 1 || len(reloaded[0].Codes) != 6 {
 		t.Fatalf("expected 1 remote with 6 codes at %s, got %+v", savedPath, reloaded)
 	}
+
+	if err := DeleteRemote(reloaded[0]); err != nil {
+		t.Fatalf("DeleteRemote failed: %v", err)
+	}
+	afterDel, err := LoadDir(dir)
+	if err != nil {
+		t.Fatalf("LoadDir after delete failed: %v", err)
+	}
+	if len(afterDel) != 0 {
+		t.Fatalf("expected 0 remotes after delete, got %d", len(afterDel))
+	}
 }

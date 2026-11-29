@@ -70,11 +70,24 @@ func (m *MockBackend) StreamAll(ctx context.Context) (<-chan IREvent, error) {
 }
 
 func (m *MockBackend) RunIrrecord(ctx context.Context, outputPath string) (<-chan string, func(string) error, error) {
+	return m.mockIrrecord(ctx, outputPath, false)
+}
+
+func (m *MockBackend) RunIrrecordUpdate(ctx context.Context, existingPath string) (<-chan string, func(string) error, error) {
+	return m.mockIrrecord(ctx, existingPath, true)
+}
+
+func (m *MockBackend) mockIrrecord(ctx context.Context, path string, update bool) (<-chan string, func(string) error, error) {
 	out := make(chan string, 16)
 	go func() {
 		defer close(out)
-		out <- "[MOCK irrecord] Output target: " + outputPath
-		out <- "[MOCK irrecord] Press RETURN to start recording..."
+		if update {
+			out <- "[MOCK irrecord -u] Updating: " + path
+			out <- "[MOCK irrecord -u] Enter name of new button (e.g. KEY_MUTE), then press it on remote..."
+		} else {
+			out <- "[MOCK irrecord] Output target: " + path
+			out <- "[MOCK irrecord] Press RETURN to start recording..."
+		}
 		<-ctx.Done()
 	}()
 	send := func(input string) error {

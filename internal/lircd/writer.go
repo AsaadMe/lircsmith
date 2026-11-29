@@ -81,3 +81,27 @@ func SaveRemote(dir string, r Remote) (string, error) {
 	}
 	return target, nil
 }
+
+// DeleteRemote removes a remote from its .lircd.conf file, deleting the file if empty.
+func DeleteRemote(r Remote) error {
+	if r.FilePath == "" {
+		return nil
+	}
+	existing, err := ParseFile(r.FilePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var remaining []Remote
+	for _, item := range existing {
+		if item.Name != r.Name {
+			remaining = append(remaining, item)
+		}
+	}
+	if len(remaining) == 0 {
+		return os.Remove(r.FilePath)
+	}
+	return WriteFile(r.FilePath, remaining)
+}

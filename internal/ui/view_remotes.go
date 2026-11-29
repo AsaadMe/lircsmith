@@ -13,6 +13,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"lircsmith/internal/lircd"
+	"lircsmith/internal/lircrc"
 )
 
 func (a *App) buildRemotesView() fyne.CanvasObject {
@@ -33,7 +34,7 @@ func (a *App) buildRemotesView() fyne.CanvasObject {
 			nameLbl.TextStyle = fyne.TextStyle{Bold: true}
 			codeLbl := widget.NewLabel("0x406E")
 			actLbl := widget.NewLabel("MPV: Seek Forward +10s")
-			return container.NewBorder(nil, nil, nameLbl, actLbl, container.NewCenter(codeLbl))
+			return container.NewGridWithColumns(3, nameLbl, codeLbl, actLbl)
 		},
 		func(id widget.ListItemID, obj fyne.CanvasObject) {
 			if selectedRemoteIdx < 0 || selectedRemoteIdx >= len(a.remotes) {
@@ -44,19 +45,15 @@ func (a *App) buildRemotesView() fyne.CanvasObject {
 				return
 			}
 			c := r.Codes[id]
-			act := "unbound"
+			act := "No action"
 			if b := a.findBindingForButton(r.Name, c.Name); b != nil {
 				act = b.Summary()
 			}
 
-			border := obj.(*fyne.Container)
-			centerBox := border.Objects[0].(*fyne.Container)
-			nameLbl := border.Objects[1].(*widget.Label)
-			actLbl := border.Objects[2].(*widget.Label)
-
-			nameLbl.SetText(c.Name)
-			centerBox.Objects[0].(*widget.Label).SetText(c.Code)
-			actLbl.SetText(act)
+			grid := obj.(*fyne.Container)
+			grid.Objects[0].(*widget.Label).SetText(c.Name)
+			grid.Objects[1].(*widget.Label).SetText(c.Code)
+			grid.Objects[2].(*widget.Label).SetText(act)
 		},
 	)
 	buttonList.OnSelected = func(id widget.ListItemID) {
@@ -92,6 +89,10 @@ func (a *App) buildRemotesView() fyne.CanvasObject {
 		buttonList.Refresh()
 	}
 
+	if len(a.remotes) > 0 {
+		remoteList.Select(0)
+	}
+
 	a.onReload = append(a.onReload, func() {
 		remoteList.Refresh()
 		buttonList.Refresh()
@@ -111,132 +112,158 @@ func (a *App) buildRemotesView() fyne.CanvasObject {
 		a.reloadData()
 	}
 
-	showButtonModal := func(title string, initName, initCode string, onSave func(name, code string)) {
-		nameEntry := widget.NewEntry()
-		nameEntry.SetPlaceHolder("e.g. KEY_VOLUMEUP")
-		nameEntry.SetText(initName)
-		codeEntry := widget.NewEntry()
-		codeEntry.SetPlaceHolder("e.g. 0x401E")
-		codeEntry.SetText(initCode)
-
-		d := dialog.NewForm(title, "Save", "Cancel", []*widget.FormItem{
-			widget.NewFormItem("Button Name", nameEntry),
-			widget.NewFormItem("Hex Code", codeEntry),
-		}, func(ok bool) {
-			if !ok {
-				return
-			}
-			n := strings.TrimSpace(nameEntry.Text)
-			c := strings.TrimSpace(codeEntry.Text)
-			if n != "" && c != "" {
-				onSave(n, c)
-			}
-		}, a.win)
-		d.Resize(fyne.NewSize(460, 220))
-		d.Show()
-	}
-
-	addBtn := widget.NewButtonWithIcon("Add Button", theme.ContentAddIcon(), func() {
+	addBtn := widget.NewButtonWithIcon("Add Key", theme.ContentAddIcon(), func() {
 		if selectedRemoteIdx < 0 || selectedRemoteIdx >= len(a.remotes) {
-			dialog.ShowInformation("Select Remote", "Please select a remote first.", a.win)
+			dialog.ShowInformation("Select Remote", "Select a remote first.", a.win)
 			return
 		}
-		showButtonModal("Add Button", "", "", func(name, code string) {
-			a.remotes[selectedRemoteIdx].Codes = append(a.remotes[selectedRemoteIdx].Codes, lircd.ButtonCode{
-				Name: name, Code: code,
-			})
-			saveSelectedRemote()
+		r := a.remotes[selectedRemoteIdx]
+		recordKeyBtn := widget.NewButtonWithIcon("Record from Remote (irrecord -u)", theme.MediaRecordIcon(), func() {
+			a.showIrrecordDialog(&r)
 		})
+		recordKeyBtn.Importance = widget.HighImportance
+		manualKeyBtn := widget.NewButtonWithIcon("Enter Hex Manually", theme.DocumentCreateIcon(), func() {
+			a.showAssignDialog(r.Name, "", "")
+		})
+		d := dialog.NewCustom("Add Key to "+r.Name, "Cancel",
+			container.NewVBox(
+				widget.NewLabel("Choose how to add a new button:"),
+				recordKeyBtn,
+				manualKeyBtn,
+			), a.win)
+		d.Show()
+	})
+	addBtn.Importance = widget.HighImportance
+
+	bindBtn := widget.NewButtonWithIcon("Bind / Edit", theme.DocumentCreateIcon(), func() {
+		if selectedRemoteIdx < 0 || selectedBtnIdx < 0 {
+			dialog.ShowInformation("Select a Key", "Select a key from the list first.", a.win)
+			return
+		}
+		r := a.remotes[selectedRemoteIdx]
+		c := r.Codes[selectedBtnIdx]
+		a.showAssignDialog(r.Name, c.Name, c.Code)
 	})
 
-	editBtn := widget.NewButtonWithIcon("Edit", theme.DocumentCreateIcon(), func() {
+	testBtn := widget.NewButtonWithIcon("Test", theme.MediaPlayIcon(), func() {
 		if selectedRemoteIdx < 0 || selectedBtnIdx < 0 {
 			return
 		}
-		c := a.remotes[selectedRemoteIdx].Codes[selectedBtnIdx]
-		showButtonModal("Edit Button", c.Name, c.Code, func(name, code string) {
-			a.remotes[selectedRemoteIdx].Codes[selectedBtnIdx] = lircd.ButtonCode{
-				Name: name, Code: code,
-			}
-			saveSelectedRemote()
-		})
+		r := a.remotes[selectedRemoteIdx]
+		c := r.Codes[selectedBtnIdx]
+		b := a.findBindingForButton(r.Name, c.Name)
+		if b == nil {
+			dialog.ShowInformation("No Action", "This key has no action bound yet.", a.win)
+			return
+		}
+		out, err := a.backend.RunCommand(b.Config)
+		if err != nil {
+			dialog.ShowError(fmt.Errorf("%v\n%s", err, out), a.win)
+			return
+		}
+		if out == "" {
+			out = "Command executed."
+		}
+		dialog.ShowInformation("Test Result", out, a.win)
 	})
 
 	deleteBtn := widget.NewButtonWithIcon("Delete", theme.DeleteIcon(), func() {
 		if selectedRemoteIdx < 0 || selectedBtnIdx < 0 {
 			return
 		}
-		codes := a.remotes[selectedRemoteIdx].Codes
+		r := a.remotes[selectedRemoteIdx]
+		codes := r.Codes
 		if selectedBtnIdx >= len(codes) {
 			return
 		}
+		btnName := codes[selectedBtnIdx].Name
 		a.remotes[selectedRemoteIdx].Codes = append(codes[:selectedBtnIdx], codes[selectedBtnIdx+1:]...)
 		selectedBtnIdx = -1
 		buttonList.UnselectAll()
+
+		// Also remove any remote-specific binding for this key if present.
+		if idx := a.findBindingIndex(r.Name, btnName); idx >= 0 && a.bindings[idx].Remote == r.Name {
+			a.bindings = append(a.bindings[:idx], a.bindings[idx+1:]...)
+			_ = lircrc.WriteFile(a.cfg.LircrcPath, a.bindings)
+		}
 		saveSelectedRemote()
 	})
 
-	newManualBtn := widget.NewButtonWithIcon("New", theme.DocumentCreateIcon(), func() {
-		nameEntry := widget.NewEntry()
-		nameEntry.SetPlaceHolder("e.g. samsung_tv")
-		d := dialog.NewForm("New Remote", "Create", "Cancel", []*widget.FormItem{
-			widget.NewFormItem("Remote Name", nameEntry),
-		}, func(ok bool) {
-			if !ok || strings.TrimSpace(nameEntry.Text) == "" {
-				return
-			}
-			r := lircd.Remote{
-				Name: strings.TrimSpace(nameEntry.Text),
-				Attributes: []lircd.HeaderAttr{
-					{Key: "bits", Value: "16"},
-					{Key: "flags", Value: "SPACE_ENC|CONST_LENGTH"},
-					{Key: "frequency", Value: "38000"},
-				},
-			}
-			if _, err := lircd.SaveRemote(a.cfg.LircdDir, r); err != nil {
-				dialog.ShowError(err, a.win)
-				return
-			}
-			a.reloadData()
-		}, a.win)
-		d.Resize(fyne.NewSize(420, 180))
-		d.Show()
+	addRemoteBtn := widget.NewButtonWithIcon("Add Remote", theme.ContentAddIcon(), func() {
+		a.showIrrecordDialog(nil)
 	})
+	addRemoteBtn.Importance = widget.HighImportance
 
-	recordBtn := widget.NewButtonWithIcon("Record", theme.MediaRecordIcon(), func() {
-		a.showIrrecordDialog()
+	removeRemoteBtn := widget.NewButtonWithIcon("Remove", theme.DeleteIcon(), func() {
+		if selectedRemoteIdx < 0 || selectedRemoteIdx >= len(a.remotes) {
+			dialog.ShowInformation("Select Remote", "Select a remote to remove first.", a.win)
+			return
+		}
+		r := a.remotes[selectedRemoteIdx]
+		dialog.ShowConfirm("Remove Remote",
+			fmt.Sprintf("Remove remote %q from %s?", r.Name, filepath.Base(r.FilePath)),
+			func(ok bool) {
+				if !ok {
+					return
+				}
+				if err := lircd.DeleteRemote(r); err != nil {
+					dialog.ShowError(err, a.win)
+					return
+				}
+				selectedRemoteIdx = -1
+				selectedBtnIdx = -1
+				remoteTitle.SetText("Select a remote")
+				remoteList.UnselectAll()
+				buttonList.UnselectAll()
+				a.reloadData()
+			}, a.win)
 	})
-	recordBtn.Importance = widget.HighImportance
+	removeRemoteBtn.Importance = widget.LowImportance
 
 	leftHeader := container.NewBorder(
 		nil, nil,
 		widget.NewLabelWithStyle("Remotes", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-		container.NewHBox(recordBtn, newManualBtn),
+		container.NewHBox(addRemoteBtn, removeRemoteBtn),
 	)
 	leftPane := container.NewPadded(container.NewBorder(leftHeader, nil, nil, nil, remoteList))
 
-	rightHeader := container.NewBorder(
-		nil, nil,
-		remoteTitle,
-		container.NewHBox(addBtn, editBtn, deleteBtn),
+	colHeader := container.NewGridWithColumns(3,
+		widget.NewLabelWithStyle("Button", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+		widget.NewLabelWithStyle("Hex Code", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+		widget.NewLabelWithStyle("Action", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 	)
-	rightPane := container.NewPadded(container.NewBorder(rightHeader, nil, nil, nil, buttonList))
+	rightHeader := container.NewVBox(
+		container.NewBorder(
+			nil, nil,
+			remoteTitle,
+			container.NewHBox(addBtn, bindBtn, testBtn, deleteBtn),
+		),
+		widget.NewSeparator(),
+		colHeader,
+	)
+	rightFooter := widget.NewLabel(fmt.Sprintf("Remotes: %s   ·   Bindings: %s", a.cfg.LircdDir, a.cfg.LircrcPath))
+	rightPane := container.NewPadded(container.NewBorder(rightHeader, rightFooter, nil, nil, buttonList))
 
 	split := container.NewHSplit(leftPane, rightPane)
-	split.SetOffset(0.30)
+	split.SetOffset(0.28)
 	return split
 }
 
-func (a *App) showIrrecordDialog() {
+func (a *App) showIrrecordDialog(existing *lircd.Remote) {
+	isUpdate := existing != nil
 	nameEntry := widget.NewEntry()
 	nameEntry.SetPlaceHolder("e.g. sharp")
+	if isUpdate {
+		nameEntry.SetText(existing.Name)
+		nameEntry.Disable()
+	}
 
 	logBox := widget.NewMultiLineEntry()
 	logBox.SetMinRowsVisible(10)
 	logBox.Wrapping = fyne.TextWrapWord
 
 	inputEntry := widget.NewEntry()
-	inputEntry.SetPlaceHolder("Type button name (e.g. KEY_POWER) or click Enter")
+	inputEntry.SetPlaceHolder("Type button name (e.g. KEY_MUTE) or click Enter")
 
 	var cancel context.CancelFunc
 	var sendFn func(string) error
@@ -253,7 +280,11 @@ func (a *App) showIrrecordDialog() {
 		}
 	})
 
-	startBtn := widget.NewButtonWithIcon("Start irrecord", theme.MediaRecordIcon(), func() {
+	startLabel := "Start irrecord"
+	if isUpdate {
+		startLabel = "Start Recording Key"
+	}
+	startBtn := widget.NewButtonWithIcon(startLabel, theme.MediaRecordIcon(), func() {
 		name := strings.TrimSpace(nameEntry.Text)
 		if name == "" {
 			dialog.ShowInformation("Remote Name Required", "Enter a remote name before starting irrecord.", a.win)
@@ -264,16 +295,27 @@ func (a *App) showIrrecordDialog() {
 		}
 		var ctx context.Context
 		ctx, cancel = context.WithCancel(context.Background())
-		outPath := filepath.Join(a.cfg.LircdDir, name+".lircd.conf")
 
-		outCh, send, err := a.backend.RunIrrecord(ctx, outPath)
+		var (
+			outCh <-chan string
+			send  func(string) error
+			err   error
+			target string
+		)
+		if isUpdate {
+			target = existing.FilePath
+			outCh, send, err = a.backend.RunIrrecordUpdate(ctx, target)
+		} else {
+			target = filepath.Join(a.cfg.LircdDir, name+".lircd.conf")
+			outCh, send, err = a.backend.RunIrrecord(ctx, target)
+		}
 		if err != nil {
 			cancel()
 			dialog.ShowError(err, a.win)
 			return
 		}
 		sendFn = send
-		logBox.SetText("Started irrecord -> " + outPath + "\n")
+		logBox.SetText("Started -> " + target + "\n")
 
 		go func() {
 			for line := range outCh {
@@ -286,13 +328,17 @@ func (a *App) showIrrecordDialog() {
 	startBtn.Importance = widget.HighImportance
 
 	content := container.NewBorder(
-		container.NewBorder(nil, nil, widget.NewLabel("Remote Name:"), startBtn, nameEntry),
+		container.NewBorder(nil, nil, widget.NewLabel("Remote:"), startBtn, nameEntry),
 		container.NewBorder(nil, nil, nil, container.NewHBox(sendBtn, enterBtn), inputEntry),
 		nil, nil,
 		logBox,
 	)
 
-	d := dialog.NewCustom("Record Remote (irrecord)", "Close", content, a.win)
+	title := "Add Remote (irrecord)"
+	if isUpdate {
+		title = "Record Key for " + existing.Name + " (irrecord -u)"
+	}
+	d := dialog.NewCustom(title, "Close", content, a.win)
 	d.Resize(fyne.NewSize(720, 480))
 	d.SetOnClosed(func() {
 		if cancel != nil {
@@ -300,5 +346,52 @@ func (a *App) showIrrecordDialog() {
 		}
 		a.reloadData()
 	})
+	d.Show()
+}
+
+func (a *App) showRawActionChooser() {
+	if len(a.remotes) == 0 {
+		a.showIrrecordDialog(nil)
+		return
+	}
+
+	names := make([]string, len(a.remotes))
+	for i, r := range a.remotes {
+		names[i] = r.Name
+	}
+	remoteSelect := widget.NewSelect(names, nil)
+	remoteSelect.SetSelectedIndex(0)
+
+	var d dialog.Dialog
+	addToExistingBtn := widget.NewButtonWithIcon("Record Key for Selected Remote (irrecord -u)", theme.MediaRecordIcon(), func() {
+		if d != nil {
+			d.Hide()
+		}
+		for i := range a.remotes {
+			if a.remotes[i].Name == remoteSelect.Selected {
+				r := a.remotes[i]
+				a.showIrrecordDialog(&r)
+				return
+			}
+		}
+	})
+	addToExistingBtn.Importance = widget.HighImportance
+
+	newRemoteBtn := widget.NewButtonWithIcon("Record Brand-New Remote (irrecord)", theme.ContentAddIcon(), func() {
+		if d != nil {
+			d.Hide()
+		}
+		a.showIrrecordDialog(nil)
+	})
+
+	d = dialog.NewCustom("Unrecognized IR Signal", "Cancel",
+		container.NewVBox(
+			widget.NewLabel("Add this button to an existing remote, or record a new remote:"),
+			remoteSelect,
+			addToExistingBtn,
+			widget.NewSeparator(),
+			newRemoteBtn,
+		), a.win)
+	d.Resize(fyne.NewSize(480, 260))
 	d.Show()
 }

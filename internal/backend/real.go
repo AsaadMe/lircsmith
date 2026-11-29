@@ -29,9 +29,12 @@ func (b *RealBackend) IsMock() bool { return false }
 func (b *RealBackend) SimulateEvent(IREvent) {}
 
 // StreamAll listens to both decoded (irw) and raw (mode2) streams concurrently
-// without stopping lircd, coalescing raw mode2 pulse/space bursts cleanly.
+// and correlates them so each remote button press emits a single combined event.
 func (b *RealBackend) StreamAll(ctx context.Context) (<-chan IREvent, error) {
+	rawCh := make(chan IREvent, 32)
+	decCh := make(chan IREvent, 32)
 	out := make(chan IREvent, 64)
+
 	var wg sync.WaitGroup
 
 	// 1. Decoded stream via irw
@@ -49,7 +52,7 @@ func (b *RealBackend) StreamAll(ctx context.Context) (<-chan IREvent, error) {
 					continue
 				}
 				select {
-				case out <- parseIrwLine(line):
+				case decCh <- parseIrwLine(line):
 				case <-ctx.Done():
 					return
 				}
@@ -63,7 +66,7 @@ func (b *RealBackend) StreamAll(ctx context.Context) (<-chan IREvent, error) {
 		}
 	}
 
-	// 2. Raw stream via mode2 (non-blocking if /dev/lirc0 is held exclusively by lircd)
+	// 2. Raw stream via mode2 (ignores timeout gap markers, coalesces pulse/space bursts)
 	mode2Cmd := exec.CommandContext(ctx, "mode2", "-d", b.cfg.Device)
 	mode2Out, mode2Err := mode2Cmd.StdoutPipe()
 	if mode2Err == nil {
@@ -73,22 +76,89 @@ func (b *RealBackend) StreamAll(ctx context.Context) (<-chan IREvent, error) {
 			go func() {
 				defer wg.Done()
 				defer mode2Cmd.Wait()
-				b.coalesceMode2(ctx, mode2Out, out)
+				b.coalesceMode2(ctx, mode2Out, rawCh, out)
 			}()
 		}
 	}
 
+	// 3. Correlate raw bursts + decoded irw events into 1 row per button press.
+	doneStreams := make(chan struct{})
 	go func() {
 		wg.Wait()
-		close(out)
+		close(doneStreams)
+	}()
+
+	go func() {
+		defer close(out)
+		correlateEvents(ctx, rawCh, decCh, doneStreams, out)
 	}()
 
 	return out, nil
 }
 
+// correlateEvents merges a raw mode2 burst and a matching decoded irw event
+// arriving within 220ms into a single EventDecoded with RawLine populated.
+func correlateEvents(ctx context.Context, rawCh, decCh <-chan IREvent, done <-chan struct{}, out chan<- IREvent) {
+	var pendingRaw *IREvent
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
+
+	flushPendingRaw := func() {
+		if pendingRaw == nil {
+			return
+		}
+		select {
+		case out <- *pendingRaw:
+		case <-ctx.Done():
+		}
+		pendingRaw = nil
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			flushPendingRaw()
+			return
+		case rawEv := <-rawCh:
+			// If an earlier raw burst wasn't matched, flush it first.
+			flushPendingRaw()
+			evCopy := rawEv
+			pendingRaw = &evCopy
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(220 * time.Millisecond)
+		case decEv := <-decCh:
+			if pendingRaw != nil {
+				decEv.RawLine = pendingRaw.RawLine
+				pendingRaw = nil
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+			}
+			select {
+			case out <- decEv:
+			case <-ctx.Done():
+				return
+			}
+		case <-timer.C:
+			flushPendingRaw()
+		}
+	}
+}
+
 // coalesceMode2 groups rapid pulse/space lines from a single button press into
-// one concise raw event after 80ms of silence, avoiding UI log flooding.
-func (b *RealBackend) coalesceMode2(ctx context.Context, r io.Reader, out chan<- IREvent) {
+// one concise raw event after 80ms of silence, ignoring timeout gap markers.
+func (b *RealBackend) coalesceMode2(ctx context.Context, r io.Reader, rawOut, statusOut chan<- IREvent) {
 	lines := make(chan string, 128)
 	go func() {
 		defer close(lines)
@@ -111,9 +181,9 @@ func (b *RealBackend) coalesceMode2(ctx context.Context, r io.Reader, out chan<-
 		if len(preview) > 4 {
 			preview = preview[:4]
 		}
-		summary := fmt.Sprintf("%d signals (%s ...)", len(burst), strings.Join(preview, " · "))
+		summary := fmt.Sprintf("%d pulses (%s ...)", len(burst), strings.Join(preview, " · "))
 		select {
-		case out <- IREvent{
+		case rawOut <- IREvent{
 			Timestamp: time.Now(),
 			Kind:      EventRaw,
 			RawLine:   summary,
@@ -132,16 +202,12 @@ func (b *RealBackend) coalesceMode2(ctx context.Context, r io.Reader, out chan<-
 				flush()
 				return
 			}
-			if line == "" {
-				continue
-			}
-			// Ignore initial mode2 header lines ("Using driver ..."), surface busy error once.
-			if strings.HasPrefix(line, "Using ") {
+			if line == "" || strings.HasPrefix(line, "Using ") || strings.HasPrefix(line, "timeout ") {
 				continue
 			}
 			if strings.Contains(line, "Cannot open") || strings.Contains(line, "busy") || strings.Contains(line, "Permission") {
 				select {
-				case out <- IREvent{
+				case statusOut <- IREvent{
 					Timestamp: time.Now(),
 					Kind:      EventStatus,
 					RawLine:   "Raw mode2 skipped (" + line + ")",
@@ -170,7 +236,6 @@ func parseIrwLine(line string) IREvent {
 	ev := IREvent{
 		Timestamp: time.Now(),
 		Kind:      EventDecoded,
-		RawLine:   line,
 	}
 	if len(fields) >= 4 {
 		ev.Code = "0x" + strings.TrimPrefix(fields[0], "00000000")
@@ -183,12 +248,20 @@ func parseIrwLine(line string) IREvent {
 }
 
 func (b *RealBackend) RunIrrecord(ctx context.Context, outputPath string) (<-chan string, func(string) error, error) {
+	return b.runIrrecordArgs(ctx, "-d", b.cfg.Device, outputPath)
+}
+
+func (b *RealBackend) RunIrrecordUpdate(ctx context.Context, existingPath string) (<-chan string, func(string) error, error) {
+	return b.runIrrecordArgs(ctx, "-u", "-d", b.cfg.Device, existingPath)
+}
+
+func (b *RealBackend) runIrrecordArgs(ctx context.Context, args ...string) (<-chan string, func(string) error, error) {
 	wasActive := isSystemdActive("lircd")
 	if wasActive {
 		_ = exec.Command("systemctl", "stop", "lircd").Run()
 	}
 
-	cmd := exec.CommandContext(ctx, "irrecord", "-d", b.cfg.Device, outputPath)
+	cmd := exec.CommandContext(ctx, "irrecord", args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		if wasActive {

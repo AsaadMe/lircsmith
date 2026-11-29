@@ -105,6 +105,14 @@ sudo ./lircsmith
 go test -count=1 ./...
 ```
 
+## How Raw vs. Decoded Signals Work
+
+- **Raw (`mode2`)** signals are low-level infrared pulse/space timings from `/dev/lirc0`.
+- **Decoded (`irw`)** events are button names + hex codes matched by `lircd` against `/etc/lirc/lircd.conf.d/*.lircd.conf`.
+- `irexec` (`~/.lircrc`) can only bind actions to **decoded** buttons recognized by `lircd`, not directly to raw `mode2` pulses.
+- If a remote shows up as **RAW** in Monitor, click **Add Remote** to record it with `irrecord` first, then restart `lircd` and bind actions to its decoded buttons.
+- To add missed buttons to an already-recorded remote without starting over, you can use LIRC's update flag (`sudo irrecord -u -d /dev/lirc0 /etc/lirc/lircd.conf.d/<name>.lircd.conf`) and restart `lircd`.
+
 ## License
 
 MIT License — see [LICENSE](LICENSE).

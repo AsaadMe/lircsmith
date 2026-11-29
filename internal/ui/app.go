@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"image/color"
+	"net/url"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -27,7 +28,6 @@ type App struct {
 	bindings []lircrc.Binding
 
 	tabs        *container.AppTabs
-	bindingsTab *container.TabItem
 	statusLabel *widget.Label
 	onReload    []func()
 }
@@ -35,7 +35,7 @@ type App struct {
 // Run initializes and displays the lircsmith GUI.
 func Run(fyneApp fyne.App, cfg config.Config, be backend.Backend) {
 	fyneApp.Settings().SetTheme(&TVTheme{})
-	win := fyneApp.NewWindow("lircsmith")
+	win := fyneApp.NewWindow("Lircsmith")
 	win.Resize(fyne.NewSize(1080, 680))
 
 	app := &App{
@@ -46,7 +46,7 @@ func Run(fyneApp fyne.App, cfg config.Config, be backend.Backend) {
 	}
 	app.reloadData()
 
-	title := canvas.NewText("lircsmith", color.NRGBA{R: 248, G: 250, B: 252, A: 255})
+	title := canvas.NewText("Lircsmith", color.NRGBA{R: 248, G: 250, B: 252, A: 255})
 	title.TextSize = 20
 	title.TextStyle = fyne.TextStyle{Bold: true}
 
@@ -73,17 +73,21 @@ func Run(fyneApp fyne.App, cfg config.Config, be backend.Backend) {
 	})
 	restartIrexecBtn.Importance = widget.LowImportance
 
+	aboutBtn := widget.NewButtonWithIcon("About", theme.InfoIcon(), func() {
+		app.showAboutDialog()
+	})
+	aboutBtn.Importance = widget.LowImportance
+
 	topBar := container.NewPadded(container.NewBorder(
 		nil, nil,
 		container.NewHBox(title, widget.NewSeparator(), app.statusLabel),
-		container.NewHBox(restartLircdBtn, restartIrexecBtn),
+		container.NewHBox(restartLircdBtn, restartIrexecBtn, aboutBtn),
 	))
 
 	monitorTab := container.NewTabItemWithIcon("Monitor", theme.MediaPlayIcon(), container.NewPadded(app.buildMonitorView()))
-	remotesTab := container.NewTabItemWithIcon("Remotes", theme.SettingsIcon(), container.NewPadded(app.buildRemotesView()))
-	app.bindingsTab = container.NewTabItemWithIcon("Bindings", theme.ConfirmIcon(), container.NewPadded(app.buildBindingsView()))
+	remotesTab := container.NewTabItemWithIcon("Remotes & Bindings", theme.SettingsIcon(), container.NewPadded(app.buildRemotesView()))
 
-	app.tabs = container.NewAppTabs(monitorTab, remotesTab, app.bindingsTab)
+	app.tabs = container.NewAppTabs(monitorTab, remotesTab)
 
 	root := container.NewBorder(
 		container.NewVBox(topBar, widget.NewSeparator()),
@@ -125,32 +129,49 @@ func (a *App) refreshStatusBar() {
 		mode, lircdState, irexecState))
 }
 
-func (a *App) findBindingForButton(remote, button string) *lircrc.Binding {
+func (a *App) findBindingIndex(remote, button string) int {
+	// Prefer exact remote+button match first, then global (empty remote) match.
 	for i := range a.bindings {
 		b := &a.bindings[i]
-		if b.Button == button && (b.Remote == "" || remote == "" || b.Remote == remote) {
-			return b
+		if b.Button == button && remote != "" && b.Remote == remote {
+			return i
 		}
+	}
+	for i := range a.bindings {
+		b := &a.bindings[i]
+		if b.Button == button && (b.Remote == "" || remote == "") {
+			return i
+		}
+	}
+	return -1
+}
+
+func (a *App) findBindingForButton(remote, button string) *lircrc.Binding {
+	if idx := a.findBindingIndex(remote, button); idx >= 0 {
+		return &a.bindings[idx]
 	}
 	return nil
 }
 
-func (a *App) openBindingFor(remote, button string) {
-	if a.tabs != nil && a.bindingsTab != nil {
-		a.tabs.Select(a.bindingsTab)
-	}
-	preset := &lircrc.Binding{
-		Prog:       "irexec",
-		Remote:     remote,
-		Button:     button,
-		ActionType: lircrc.ActionMPV,
-	}
-	a.showBindingDialog(preset, func(b lircrc.Binding) {
-		a.bindings = append(a.bindings, b)
-		if err := lircrc.WriteFile(a.cfg.LircrcPath, a.bindings); err != nil {
-			dialog.ShowError(err, a.win)
-			return
-		}
-		a.reloadData()
-	})
+func (a *App) showAboutDialog() {
+	heading := widget.NewLabelWithStyle("Lircsmith", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	desc := widget.NewLabel("A lightweight GUI for managing LIRC remotes, monitoring live IR signals, and configuring irexec button bindings.")
+	desc.Wrapping = fyne.TextWrapWord
+
+	licenseLbl := widget.NewLabel("License: MIT License (Copyright (c) 2026 Mehran Asaad)")
+
+	repoURL, _ := url.Parse("https://github.com/AsaadMe/lircsmith")
+	repoLink := widget.NewHyperlink("https://github.com/AsaadMe/lircsmith", repoURL)
+
+	content := container.NewVBox(
+		heading,
+		desc,
+		widget.NewSeparator(),
+		licenseLbl,
+		container.NewHBox(widget.NewLabel("Repository:"), repoLink),
+	)
+
+	d := dialog.NewCustom("About Lircsmith", "Close", content, a.win)
+	d.Resize(fyne.NewSize(520, 240))
+	d.Show()
 }
