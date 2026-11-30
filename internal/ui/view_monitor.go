@@ -172,9 +172,9 @@ func (a *App) buildMonitorView() fyne.CanvasObject {
 					heroTitle.Text = fmt.Sprintf("%s · %s", e.Remote, e.Button)
 					heroTitle.Refresh()
 
-					sub := fmt.Sprintf("Code: %s", e.Code)
+					sub := fmt.Sprintf("Code: %s   ·   Repeat: %d", e.Code, e.Repeat)
 					if e.RawLine != "" {
-						sub += "   ·   Raw: " + e.RawLine
+						sub += "   ·   " + e.RawLine
 					}
 					heroSub.SetText(sub)
 

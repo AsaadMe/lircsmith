@@ -13,6 +13,7 @@ type MockBackend struct {
 	lircdActive  bool
 	irexecActive bool
 	listeners    map[int]chan IREvent
+	burstSubs    map[int]chan []string
 	nextID       int
 }
 
@@ -21,6 +22,7 @@ func NewMock() *MockBackend {
 		lircdActive:  true,
 		irexecActive: true,
 		listeners:    make(map[int]chan IREvent),
+		burstSubs:    make(map[int]chan []string),
 	}
 }
 
@@ -38,6 +40,45 @@ func (m *MockBackend) SimulateEvent(ev IREvent) {
 		default:
 		}
 	}
+}
+
+func (m *MockBackend) SimulateRawBurst(lines []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, ch := range m.burstSubs {
+		select {
+		case ch <- lines:
+		default:
+		}
+	}
+}
+
+func (m *MockBackend) StreamRawBursts(ctx context.Context) (<-chan []string, error) {
+	ch := make(chan []string, 16)
+	m.mu.Lock()
+	id := m.nextID
+	m.nextID++
+	m.burstSubs[id] = ch
+	m.mu.Unlock()
+
+	out := make(chan []string, 16)
+	go func() {
+		defer close(out)
+		defer func() {
+			m.mu.Lock()
+			delete(m.burstSubs, id)
+			m.mu.Unlock()
+		}()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case b := <-ch:
+				out <- b
+			}
+		}
+	}()
+	return out, nil
 }
 
 // StreamAll streams both simulated decoded and raw IR events on a single channel.
@@ -68,6 +109,8 @@ func (m *MockBackend) StreamAll(ctx context.Context) (<-chan IREvent, error) {
 	}()
 	return out, nil
 }
+
+// StreamAll streams both simulated decoded and raw IR events on a single channel.
 
 func (m *MockBackend) RunIrrecord(ctx context.Context, outputPath string) (<-chan string, func(string) error, error) {
 	return m.mockIrrecord(ctx, outputPath, false)

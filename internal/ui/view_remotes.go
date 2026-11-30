@@ -118,20 +118,7 @@ func (a *App) buildRemotesView() fyne.CanvasObject {
 			return
 		}
 		r := a.remotes[selectedRemoteIdx]
-		recordKeyBtn := widget.NewButtonWithIcon("Record from Remote (irrecord -u)", theme.MediaRecordIcon(), func() {
-			a.showIrrecordDialog(&r)
-		})
-		recordKeyBtn.Importance = widget.HighImportance
-		manualKeyBtn := widget.NewButtonWithIcon("Enter Hex Manually", theme.DocumentCreateIcon(), func() {
-			a.showAssignDialog(r.Name, "", "")
-		})
-		d := dialog.NewCustom("Add Key to "+r.Name, "Cancel",
-			container.NewVBox(
-				widget.NewLabel("Choose how to add a new button:"),
-				recordKeyBtn,
-				manualKeyBtn,
-			), a.win)
-		d.Show()
+		a.showAssignDialog(r.Name, "", "")
 	})
 	addBtn.Importance = widget.HighImportance
 
@@ -363,17 +350,11 @@ func (a *App) showRawActionChooser() {
 	remoteSelect.SetSelectedIndex(0)
 
 	var d dialog.Dialog
-	addToExistingBtn := widget.NewButtonWithIcon("Record Key for Selected Remote (irrecord -u)", theme.MediaRecordIcon(), func() {
+	addToExistingBtn := widget.NewButtonWithIcon("Capture Key for Selected Remote", theme.MediaRecordIcon(), func() {
 		if d != nil {
 			d.Hide()
 		}
-		for i := range a.remotes {
-			if a.remotes[i].Name == remoteSelect.Selected {
-				r := a.remotes[i]
-				a.showIrrecordDialog(&r)
-				return
-			}
-		}
+		a.showAssignDialog(remoteSelect.Selected, "", "")
 	})
 	addToExistingBtn.Importance = widget.HighImportance
 

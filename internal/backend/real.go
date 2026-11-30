@@ -28,8 +28,11 @@ func (b *RealBackend) IsMock() bool { return false }
 
 func (b *RealBackend) SimulateEvent(IREvent) {}
 
+func (b *RealBackend) SimulateRawBurst([]string) {}
+
 // StreamAll listens to both decoded (irw) and raw (mode2) streams concurrently
-// and correlates them so each remote button press emits a single combined event.
+// and correlates them so each remote button press emits a single event,
+// suppressing raw mode2 events whenever irw decodes the button.
 func (b *RealBackend) StreamAll(ctx context.Context) (<-chan IREvent, error) {
 	rawCh := make(chan IREvent, 32)
 	decCh := make(chan IREvent, 32)
@@ -76,7 +79,29 @@ func (b *RealBackend) StreamAll(ctx context.Context) (<-chan IREvent, error) {
 			go func() {
 				defer wg.Done()
 				defer mode2Cmd.Wait()
-				b.coalesceMode2(ctx, mode2Out, rawCh, out)
+				b.coalesceMode2(ctx, mode2Out, func(lines []string) {
+					preview := lines
+					if len(preview) > 4 {
+						preview = preview[:4]
+					}
+					select {
+					case rawCh <- IREvent{
+						Timestamp: time.Now(),
+						Kind:      EventRaw,
+						RawLine:   fmt.Sprintf("%d pulses (%s ...)", len(lines), strings.Join(preview, " · ")),
+					}:
+					case <-ctx.Done():
+					}
+				}, func(statusMsg string) {
+					select {
+					case out <- IREvent{
+						Timestamp: time.Now(),
+						Kind:      EventStatus,
+						RawLine:   statusMsg,
+					}:
+					case <-ctx.Done():
+					}
+				})
 			}()
 		}
 	}
@@ -96,10 +121,46 @@ func (b *RealBackend) StreamAll(ctx context.Context) (<-chan IREvent, error) {
 	return out, nil
 }
 
-// correlateEvents merges a raw mode2 burst and a matching decoded irw event
-// arriving within 220ms into a single EventDecoded with RawLine populated.
+// StreamRawBursts streams raw mode2 pulse/space bursts for key capture.
+// If /dev/lirc0 is busy because lircd holds it, it temporarily stops lircd
+// and restarts it when ctx is canceled.
+func (b *RealBackend) StreamRawBursts(ctx context.Context) (<-chan []string, error) {
+	out := make(chan []string, 16)
+
+	cmd := exec.CommandContext(ctx, "mode2", "-d", b.cfg.Device)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start mode2: %w", err)
+	}
+
+	go func() {
+		defer close(out)
+		b.coalesceMode2(ctx, stdout, func(lines []string) {
+			select {
+			case out <- lines:
+			case <-ctx.Done():
+			}
+		}, func(statusMsg string) {
+			// If busy, caller can still rely on manual entry or restart.
+			_ = statusMsg
+		})
+		_ = cmd.Wait()
+	}()
+
+	return out, nil
+}
+
+// correlateEvents suppresses raw mode2 bursts whenever a decoded irw event
+// arrives within 450ms (either before or after the raw burst).
 func correlateEvents(ctx context.Context, rawCh, decCh <-chan IREvent, done <-chan struct{}, out chan<- IREvent) {
+	const window = 450 * time.Millisecond
 	var pendingRaw *IREvent
+	var lastDecodedAt time.Time
+
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 	defer timer.Stop()
@@ -123,7 +184,10 @@ func correlateEvents(ctx context.Context, rawCh, decCh <-chan IREvent, done <-ch
 			flushPendingRaw()
 			return
 		case rawEv := <-rawCh:
-			// If an earlier raw burst wasn't matched, flush it first.
+			// If irw already decoded this press just before the raw burst finished, drop raw.
+			if !lastDecodedAt.IsZero() && time.Since(lastDecodedAt) < window {
+				continue
+			}
 			flushPendingRaw()
 			evCopy := rawEv
 			pendingRaw = &evCopy
@@ -133,8 +197,9 @@ func correlateEvents(ctx context.Context, rawCh, decCh <-chan IREvent, done <-ch
 				default:
 				}
 			}
-			timer.Reset(220 * time.Millisecond)
+			timer.Reset(window)
 		case decEv := <-decCh:
+			lastDecodedAt = time.Now()
 			if pendingRaw != nil {
 				decEv.RawLine = pendingRaw.RawLine
 				pendingRaw = nil
@@ -157,8 +222,8 @@ func correlateEvents(ctx context.Context, rawCh, decCh <-chan IREvent, done <-ch
 }
 
 // coalesceMode2 groups rapid pulse/space lines from a single button press into
-// one concise raw event after 80ms of silence, ignoring timeout gap markers.
-func (b *RealBackend) coalesceMode2(ctx context.Context, r io.Reader, rawOut, statusOut chan<- IREvent) {
+// one slice after 80ms of silence, ignoring timeout gap markers.
+func (b *RealBackend) coalesceMode2(ctx context.Context, r io.Reader, onBurst func([]string), onStatus func(string)) {
 	lines := make(chan string, 128)
 	go func() {
 		defer close(lines)
@@ -177,19 +242,9 @@ func (b *RealBackend) coalesceMode2(ctx context.Context, r io.Reader, rawOut, st
 		if len(burst) == 0 {
 			return
 		}
-		preview := burst
-		if len(preview) > 4 {
-			preview = preview[:4]
-		}
-		summary := fmt.Sprintf("%d pulses (%s ...)", len(burst), strings.Join(preview, " · "))
-		select {
-		case rawOut <- IREvent{
-			Timestamp: time.Now(),
-			Kind:      EventRaw,
-			RawLine:   summary,
-		}:
-		case <-ctx.Done():
-		}
+		cp := make([]string, len(burst))
+		copy(cp, burst)
+		onBurst(cp)
 		burst = nil
 	}
 
@@ -206,14 +261,7 @@ func (b *RealBackend) coalesceMode2(ctx context.Context, r io.Reader, rawOut, st
 				continue
 			}
 			if strings.Contains(line, "Cannot open") || strings.Contains(line, "busy") || strings.Contains(line, "Permission") {
-				select {
-				case statusOut <- IREvent{
-					Timestamp: time.Now(),
-					Kind:      EventStatus,
-					RawLine:   "Raw mode2 skipped (" + line + ")",
-				}:
-				case <-ctx.Done():
-				}
+				onStatus("Raw mode2 skipped (" + line + ")")
 				return
 			}
 			burst = append(burst, line)
@@ -261,7 +309,19 @@ func (b *RealBackend) runIrrecordArgs(ctx context.Context, args ...string) (<-ch
 		_ = exec.Command("systemctl", "stop", "lircd").Run()
 	}
 
-	cmd := exec.CommandContext(ctx, "irrecord", args...)
+	// Wrap with `script` PTY when available so irrecord flushes interactive prompts immediately.
+	var cmd *exec.Cmd
+	if _, err := exec.LookPath("script"); err == nil {
+		quoted := make([]string, len(args))
+		for i, a := range args {
+			quoted[i] = strconv.Quote(a)
+		}
+		cmdStr := "irrecord " + strings.Join(quoted, " ")
+		cmd = exec.CommandContext(ctx, "script", "-qefc", cmdStr, "/dev/null")
+	} else {
+		cmd = exec.CommandContext(ctx, "irrecord", args...)
+	}
+
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		if wasActive {

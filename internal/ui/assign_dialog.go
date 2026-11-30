@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"strings"
 
 	"fyne.io/fyne/v2"
@@ -89,6 +90,71 @@ func (a *App) showAssignDialog(presetRemote, presetButton, presetCode string) {
 	}
 
 	var items []*widget.FormItem
+	var captureCancel context.CancelFunc
+
+	// When adding a brand-new key to an existing remote (no preset button/code),
+	// automatically listen on mode2 and decode the pressed button's hex code.
+	isCaptureMode := remoteKnown && presetButton == "" && presetCode == ""
+	captureStatus := widget.NewLabel("")
+	var simBtn *widget.Button
+
+	if isCaptureMode {
+		var targetRemote *lircd.Remote
+		for i := range a.remotes {
+			if a.remotes[i].Name == presetRemote {
+				rCopy := a.remotes[i]
+				targetRemote = &rCopy
+				break
+			}
+		}
+
+		captureStatus.SetText("● Listening... Press the new key on your remote")
+		ctx, cancel := context.WithCancel(context.Background())
+		captureCancel = cancel
+
+		if targetRemote != nil {
+			if ch, err := a.backend.StreamRawBursts(ctx); err == nil {
+				go func() {
+					for burst := range ch {
+						hexCode, decErr := lircd.DecodeBurst(*targetRemote, burst)
+						if decErr != nil {
+							captureStatus.SetText("Could not decode burst — press again, or type hex manually")
+							continue
+						}
+						codeEntry.SetText(hexCode)
+						captureStatus.SetText("✓ Detected " + hexCode + " — enter Button Name & Action, then Save")
+					}
+				}()
+			} else {
+				captureStatus.SetText("Live capture unavailable (" + err.Error() + ") — enter hex manually")
+			}
+		}
+
+		if a.backend.IsMock() {
+			simBtn = widget.NewButton("Simulate Key Press (0x401E)", func() {
+				// 15-bit sharp burst for 0x401E: 100 0000 0001 1110
+				bits := "100000000011110"
+				var lines []string
+				for _, b := range bits {
+					lines = append(lines, "pulse 253")
+					if b == '1' {
+						lines = append(lines, "space 1862")
+					} else {
+						lines = append(lines, "space 807")
+					}
+				}
+				lines = append(lines, "pulse 253")
+				a.backend.SimulateRawBurst(lines)
+			})
+		}
+
+		if simBtn != nil {
+			items = append(items, widget.NewFormItem("Capture", container.NewVBox(captureStatus, simBtn)))
+		} else {
+			items = append(items, widget.NewFormItem("Capture", captureStatus))
+		}
+	}
+
 	if !remoteKnown {
 		items = append(items, widget.NewFormItem("Remote", remoteSelect))
 	}
@@ -107,6 +173,9 @@ func (a *App) showAssignDialog(presetRemote, presetButton, presetCode string) {
 	}
 
 	d := dialog.NewForm(title, "Save", "Cancel", items, func(ok bool) {
+		if captureCancel != nil {
+			captureCancel()
+		}
 		if !ok {
 			return
 		}

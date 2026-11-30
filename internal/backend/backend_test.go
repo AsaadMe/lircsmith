@@ -59,7 +59,38 @@ func TestCorrelateEventsMergesRawAndDecoded(t *testing.T) {
 	select {
 	case extra := <-out:
 		t.Fatalf("unexpected extra event: %+v", extra)
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(500 * time.Millisecond):
+	}
+}
+
+func TestCorrelateEventsSuppressesRawAfterDecoded(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	rawCh := make(chan IREvent, 2)
+	decCh := make(chan IREvent, 2)
+	done := make(chan struct{})
+	out := make(chan IREvent, 4)
+
+	go correlateEvents(ctx, rawCh, decCh, done, out)
+
+	decCh <- IREvent{Kind: EventDecoded, Remote: "sharp", Button: "KEY_RIGHT", Code: "0x406e"}
+	time.Sleep(50 * time.Millisecond)
+	rawCh <- IREvent{Kind: EventRaw, RawLine: "95 pulses (pulse 220 ...)"}
+
+	select {
+	case ev := <-out:
+		if ev.Kind != EventDecoded {
+			t.Fatalf("expected EventDecoded, got %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for decoded event")
+	}
+
+	select {
+	case extra := <-out:
+		t.Fatalf("expected raw after decoded to be suppressed, got %+v", extra)
+	case <-time.After(550 * time.Millisecond):
 	}
 }
 
