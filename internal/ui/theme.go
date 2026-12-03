@@ -52,17 +52,17 @@ func (t *TVTheme) Icon(name fyne.ThemeIconName) fyne.Resource {
 func (t *TVTheme) Size(name fyne.ThemeSizeName) float32 {
 	switch name {
 	case theme.SizeNameText:
-		return 15
+		return 18
 	case theme.SizeNameSubHeadingText:
-		return 17
-	case theme.SizeNameHeadingText:
 		return 21
+	case theme.SizeNameHeadingText:
+		return 26
 	case theme.SizeNameCaptionText:
-		return 12
+		return 15
 	case theme.SizeNamePadding:
-		return 6
-	case theme.SizeNameInnerPadding:
 		return 8
+	case theme.SizeNameInnerPadding:
+		return 10
 	default:
 		return theme.DefaultTheme().Size(name)
 	}

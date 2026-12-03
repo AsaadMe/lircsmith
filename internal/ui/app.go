@@ -36,7 +36,7 @@ type App struct {
 func Run(fyneApp fyne.App, cfg config.Config, be backend.Backend) {
 	fyneApp.Settings().SetTheme(&TVTheme{})
 	win := fyneApp.NewWindow("Lircsmith")
-	win.Resize(fyne.NewSize(1080, 680))
+	win.Resize(fyne.NewSize(1240, 780))
 
 	app := &App{
 		fyneApp: fyneApp,
@@ -47,7 +47,7 @@ func Run(fyneApp fyne.App, cfg config.Config, be backend.Backend) {
 	app.reloadData()
 
 	title := canvas.NewText("Lircsmith", color.NRGBA{R: 248, G: 250, B: 252, A: 255})
-	title.TextSize = 20
+	title.TextSize = 24
 	title.TextStyle = fyne.TextStyle{Bold: true}
 
 	app.statusLabel = widget.NewLabel("")
@@ -172,6 +172,6 @@ func (a *App) showAboutDialog() {
 	)
 
 	d := dialog.NewCustom("About Lircsmith", "Close", content, a.win)
-	d.Resize(fyne.NewSize(520, 240))
+	d.Resize(fyne.NewSize(560, 260))
 	d.Show()
 }

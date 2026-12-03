@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -98,5 +99,37 @@ func TestParseIrwLine(t *testing.T) {
 	ev := parseIrwLine("000000000000406e 00 KEY_RIGHT sharp")
 	if ev.Kind != EventDecoded || ev.Remote != "sharp" || ev.Button != "KEY_RIGHT" || ev.Code != "0x0000406e" {
 		t.Fatalf("unexpected parsed irw event: %+v", ev)
+	}
+}
+
+func TestCoalesceMode2IgnoresStartupBannersAndIdleSpace(t *testing.T) {
+	b := &RealBackend{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	input := strings.Join([]string{
+		"Using driver default on device /dev/lirc0",
+		"Trying device: /dev/lirc0",
+		"Warning: Running as root.",
+		"timeout 123456",
+		"space 16777215",
+	}, "\n") + "\n"
+
+	var bursts [][]string
+	b.coalesceMode2(ctx, strings.NewReader(input), func(lines []string) {
+		bursts = append(bursts, lines)
+	}, func(string) {})
+
+	if len(bursts) != 0 {
+		t.Fatalf("expected 0 bursts for startup banners/idle space, got %d: %v", len(bursts), bursts)
+	}
+
+	valid := "Using driver default\npulse 253\nspace 1862\npulse 253\n"
+	b.coalesceMode2(ctx, strings.NewReader(valid), func(lines []string) {
+		bursts = append(bursts, lines)
+	}, func(string) {})
+
+	if len(bursts) != 1 || len(bursts[0]) != 3 {
+		t.Fatalf("expected 1 burst with 3 samples, got %v", bursts)
 	}
 }

@@ -35,23 +35,60 @@ type MPVPreset struct {
 	Command string
 }
 
-// MPVPresets lists built-in MPV IPC commands using /tmp/mpvsocket.
-func MPVPresets(socketPath string) []MPVPreset {
+// MPVCommand wraps a raw mpv JSON IPC command for .lircrc execution via socat.
+func MPVCommand(socketPath, jsonCmd string) string {
 	if socketPath == "" {
 		socketPath = "/tmp/mpvsocket"
 	}
+	j := strings.TrimSpace(jsonCmd)
+	if j == "" {
+		return ""
+	}
+	if strings.Contains(j, "socat") {
+		return j
+	}
+	return fmt.Sprintf(`if [ -e %s ]; then echo '%s' | socat - %s; fi`, socketPath, j, socketPath)
+}
+
+// ExtractMPVJSON extracts the JSON payload from a wrapped mpv socat command.
+func ExtractMPVJSON(cfg string) string {
+	const prefix = "echo '"
+	idx := strings.Index(cfg, prefix)
+	if idx < 0 {
+		return strings.TrimSpace(cfg)
+	}
+	rest := cfg[idx+len(prefix):]
+	end := strings.Index(rest, "' | socat")
+	if end < 0 {
+		return strings.TrimSpace(cfg)
+	}
+	return rest[:end]
+}
+
+// MPVPresets lists built-in MPV IPC commands using /tmp/mpvsocket.
+func MPVPresets(socketPath string) []MPVPreset {
 	mk := func(jsonCmd string) string {
-		return fmt.Sprintf(`if [ -e %s ]; then echo '%s' | socat - %s; fi`, socketPath, jsonCmd, socketPath)
+		return MPVCommand(socketPath, jsonCmd)
 	}
 	return []MPVPreset{
 		{Label: "Seek Forward +10s", Command: mk(`{"command": ["seek", 10] }`)},
 		{Label: "Seek Backward -10s", Command: mk(`{"command": ["seek", -10] }`)},
+		{Label: "Seek Forward +60s", Command: mk(`{"command": ["seek", 60] }`)},
+		{Label: "Seek Backward -60s", Command: mk(`{"command": ["seek", -60] }`)},
 		{Label: "Play / Pause", Command: mk(`{"command": ["cycle", "pause"] }`)},
+		{Label: "Stop", Command: mk(`{"command": ["stop"] }`)},
+		{Label: "Quit / Exit mpv", Command: mk(`{"command": ["quit"] }`)},
+		{Label: "Fullscreen Toggle", Command: mk(`{"command": ["cycle", "fullscreen"] }`)},
 		{Label: "Volume +5", Command: mk(`{"command": ["add", "volume", 5] }`)},
 		{Label: "Volume -5", Command: mk(`{"command": ["add", "volume", -5] }`)},
 		{Label: "Mute Toggle", Command: mk(`{"command": ["cycle", "mute"] }`)},
 		{Label: "Next File", Command: mk(`{"command": ["playlist-next"] }`)},
 		{Label: "Previous File", Command: mk(`{"command": ["playlist-prev"] }`)},
+		{Label: "Next Subtitle", Command: mk(`{"command": ["cycle", "sub"] }`)},
+		{Label: "Next Audio Track", Command: mk(`{"command": ["cycle", "audio"] }`)},
+		{Label: "Speed +0.25x", Command: mk(`{"command": ["add", "speed", 0.25] }`)},
+		{Label: "Speed -0.25x", Command: mk(`{"command": ["add", "speed", -0.25] }`)},
+		{Label: "Speed Reset (1.0x)", Command: mk(`{"command": ["set", "speed", 1.0] }`)},
 	}
 }
 
@@ -81,7 +118,9 @@ func BuildConfig(actionType ActionType, value string) string {
 			return v
 		}
 		return fmt.Sprintf("bash %q", v)
-	case ActionMPV, ActionBashCommand:
+	case ActionMPV:
+		return MPVCommand("", v)
+	case ActionBashCommand:
 		return v
 	default:
 		return v

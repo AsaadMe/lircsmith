@@ -222,7 +222,7 @@ func correlateEvents(ctx context.Context, rawCh, decCh <-chan IREvent, done <-ch
 }
 
 // coalesceMode2 groups rapid pulse/space lines from a single button press into
-// one slice after 80ms of silence, ignoring timeout gap markers.
+// one slice after 80ms of silence, ignoring startup banners, warnings, and timeout markers.
 func (b *RealBackend) coalesceMode2(ctx context.Context, r io.Reader, onBurst func([]string), onStatus func(string)) {
 	lines := make(chan string, 128)
 	go func() {
@@ -234,18 +234,22 @@ func (b *RealBackend) coalesceMode2(ctx context.Context, r io.Reader, onBurst fu
 	}()
 
 	var burst []string
+	var hasPulse bool
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 	defer timer.Stop()
 
 	flush := func() {
-		if len(burst) == 0 {
+		if !hasPulse || len(burst) == 0 {
+			burst = nil
+			hasPulse = false
 			return
 		}
 		cp := make([]string, len(burst))
 		copy(cp, burst)
 		onBurst(cp)
 		burst = nil
+		hasPulse = false
 	}
 
 	for {
@@ -257,12 +261,22 @@ func (b *RealBackend) coalesceMode2(ctx context.Context, r io.Reader, onBurst fu
 				flush()
 				return
 			}
-			if line == "" || strings.HasPrefix(line, "Using ") || strings.HasPrefix(line, "timeout ") {
+			if line == "" {
 				continue
 			}
-			if strings.Contains(line, "Cannot open") || strings.Contains(line, "busy") || strings.Contains(line, "Permission") {
+			if strings.Contains(line, "Cannot open") || strings.Contains(line, "busy") ||
+				strings.Contains(line, "Permission") || strings.Contains(line, "No such file") ||
+				strings.Contains(line, "could not open") {
 				onStatus("Raw mode2 skipped (" + line + ")")
 				return
+			}
+			isPulse, isSpace := parseMode2Sample(line)
+			if !isPulse && !isSpace {
+				// Ignore startup banners ("Using ...", "Trying device: ...", "Warning: ...", "timeout ...").
+				continue
+			}
+			if isPulse {
+				hasPulse = true
 			}
 			burst = append(burst, line)
 			if !timer.Stop() {
@@ -276,6 +290,18 @@ func (b *RealBackend) coalesceMode2(ctx context.Context, r io.Reader, onBurst fu
 			flush()
 		}
 	}
+}
+
+func parseMode2Sample(line string) (isPulse, isSpace bool) {
+	if rest, ok := strings.CutPrefix(line, "pulse "); ok {
+		_, err := strconv.Atoi(strings.TrimSpace(rest))
+		return err == nil, false
+	}
+	if rest, ok := strings.CutPrefix(line, "space "); ok {
+		_, err := strconv.Atoi(strings.TrimSpace(rest))
+		return false, err == nil
+	}
+	return false, false
 }
 
 func parseIrwLine(line string) IREvent {
@@ -304,12 +330,24 @@ func (b *RealBackend) RunIrrecordUpdate(ctx context.Context, existingPath string
 }
 
 func (b *RealBackend) runIrrecordArgs(ctx context.Context, args ...string) (<-chan string, func(string) error, error) {
-	wasActive := isSystemdActive("lircd")
-	if wasActive {
-		_ = exec.Command("systemctl", "stop", "lircd").Run()
+	wasLircdActive := isSystemdActive("lircd")
+	wasIrexecActive := isSystemdActive("irexec")
+	if wasLircdActive {
+		if out, err := exec.Command("systemctl", "stop", "lircd").CombinedOutput(); err != nil {
+			return nil, nil, fmt.Errorf("failed to stop lircd (try running: sudo -E lircsmith): %v (%s)", err, strings.TrimSpace(string(out)))
+		}
 	}
 
-	// Wrap with `script` PTY when available so irrecord flushes interactive prompts immediately.
+	restoreServices := func() {
+		if wasLircdActive {
+			_ = exec.Command("systemctl", "start", "lircd").Run()
+		}
+		if wasIrexecActive {
+			_ = exec.Command("systemctl", "restart", "irexec").Run()
+		}
+	}
+
+	// Wrap with `script` PTY when available so irrecord flushes interactive prompts and dots immediately.
 	var cmd *exec.Cmd
 	if _, err := exec.LookPath("script"); err == nil {
 		quoted := make([]string, len(args))
@@ -324,33 +362,27 @@ func (b *RealBackend) runIrrecordArgs(ctx context.Context, args ...string) (<-ch
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		if wasActive {
-			_ = exec.Command("systemctl", "start", "lircd").Run()
-		}
+		restoreServices()
 		return nil, nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		if wasActive {
-			_ = exec.Command("systemctl", "start", "lircd").Run()
-		}
+		restoreServices()
 		return nil, nil, err
 	}
 	cmd.Stderr = cmd.Stdout
 
 	if err := cmd.Start(); err != nil {
-		if wasActive {
-			_ = exec.Command("systemctl", "start", "lircd").Run()
-		}
+		restoreServices()
 		return nil, nil, fmt.Errorf("start irrecord: %w", err)
 	}
 
-	outCh := make(chan string, 64)
+	outCh := make(chan string, 128)
 	var mu sync.Mutex
 	sendInput := func(input string) error {
 		mu.Lock()
 		defer mu.Unlock()
-		_, err := io.WriteString(stdin, input+"\n")
+		_, err := io.WriteString(stdin, input)
 		return err
 	}
 
@@ -358,16 +390,21 @@ func (b *RealBackend) runIrrecordArgs(ctx context.Context, args ...string) (<-ch
 		defer close(outCh)
 		defer func() {
 			_ = cmd.Wait()
-			if wasActive {
-				_ = exec.Command("systemctl", "start", "lircd").Run()
-			}
+			restoreServices()
 		}()
 
-		scanner := bufio.NewScanner(stdout)
-		for scanner.Scan() {
-			select {
-			case outCh <- scanner.Text():
-			case <-ctx.Done():
+		buf := make([]byte, 256)
+		for {
+			n, readErr := stdout.Read(buf)
+			if n > 0 {
+				chunk := string(buf[:n])
+				select {
+				case outCh <- chunk:
+				case <-ctx.Done():
+					return
+				}
+			}
+			if readErr != nil {
 				return
 			}
 		}
@@ -389,9 +426,14 @@ func (b *RealBackend) GetStatus() ServiceStatus {
 }
 
 func (b *RealBackend) RestartService(name string) error {
+	wasIrexecActive := name == "lircd" && isSystemdActive("irexec")
 	out, err := exec.Command("systemctl", "restart", name).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("systemctl restart %s: %v (%s)", name, err, strings.TrimSpace(string(out)))
+	}
+	// Restarting lircd closes its socket, which can leave irexec disconnected or stopped.
+	if wasIrexecActive {
+		_ = exec.Command("systemctl", "restart", "irexec").Run()
 	}
 	return nil
 }

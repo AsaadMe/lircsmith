@@ -13,7 +13,10 @@ import (
 	"lircsmith/internal/lircrc"
 )
 
-const actionNone = "None (no action)"
+const (
+	actionNone      = "None (no action)"
+	mpvCustomOption = "Custom MPV IPC JSON..."
+)
 
 // showAssignDialog lets the user assign/edit a button name + hex code on a remote
 // AND optionally attach or update its ~/.lircrc action binding in one place.
@@ -51,27 +54,45 @@ func (a *App) showAssignDialog(presetRemote, presetButton, presetCode string) {
 	}
 
 	presets := lircrc.MPVPresets(a.cfg.MpvSocket)
-	presetLabels := make([]string, len(presets))
+	presetLabels := make([]string, len(presets)+1)
 	for i, p := range presets {
 		presetLabels[i] = p.Label
 	}
-	mpvSelect := widget.NewSelect(presetLabels, nil)
-	mpvSelect.SetSelectedIndex(0)
+	presetLabels[len(presets)] = mpvCustomOption
 
 	valueEntry := widget.NewMultiLineEntry()
 	valueEntry.SetMinRowsVisible(2)
 	valueEntry.SetPlaceHolder("Key name (e.g. Right), program (e.g. vlc), bash command, or script path")
 
-	actionSelect := widget.NewSelect(actionTypes, func(selected string) {
+	var actionSelect *widget.Select
+	mpvSelect := widget.NewSelect(presetLabels, func(selected string) {
+		if actionSelect != nil && actionSelect.Selected == string(lircrc.ActionMPV) {
+			if selected == mpvCustomOption {
+				valueEntry.SetPlaceHolder(`{"command": ["quit"]}  (any mpv JSON IPC command)`)
+				valueEntry.Show()
+			} else {
+				valueEntry.Hide()
+			}
+		}
+	})
+	mpvSelect.SetSelectedIndex(0)
+
+	actionSelect = widget.NewSelect(actionTypes, func(selected string) {
 		switch selected {
 		case actionNone:
 			mpvSelect.Hide()
 			valueEntry.Hide()
 		case string(lircrc.ActionMPV):
 			mpvSelect.Show()
-			valueEntry.Hide()
+			if mpvSelect.Selected == mpvCustomOption {
+				valueEntry.SetPlaceHolder(`{"command": ["quit"]}  (any mpv JSON IPC command)`)
+				valueEntry.Show()
+			} else {
+				valueEntry.Hide()
+			}
 		default:
 			mpvSelect.Hide()
+			valueEntry.SetPlaceHolder("Key name (e.g. Right), program (e.g. vlc), bash command, or script path")
 			valueEntry.Show()
 		}
 	})
@@ -79,10 +100,19 @@ func (a *App) showAssignDialog(presetRemote, presetButton, presetCode string) {
 	if existing := a.findBindingForButton(presetRemote, presetButton); existing != nil {
 		actionSelect.SetSelected(string(existing.ActionType))
 		valueEntry.SetText(existing.ActionValue)
-		for _, p := range presets {
-			if p.Command == strings.TrimSpace(existing.Config) {
-				mpvSelect.SetSelected(p.Label)
-				break
+		if existing.ActionType == lircrc.ActionMPV {
+			matched := false
+			for _, p := range presets {
+				if p.Command == strings.TrimSpace(existing.Config) {
+					mpvSelect.SetSelected(p.Label)
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				mpvSelect.SetSelected(mpvCustomOption)
+				valueEntry.SetText(lircrc.ExtractMPVJSON(existing.Config))
+				valueEntry.Show()
 			}
 		}
 	} else {
@@ -208,10 +238,14 @@ func (a *App) showAssignDialog(presetRemote, presetButton, presetCode string) {
 
 		var cfgStr string
 		if at == string(lircrc.ActionMPV) {
-			for _, p := range presets {
-				if p.Label == mpvSelect.Selected {
-					cfgStr = p.Command
-					break
+			if mpvSelect.Selected == mpvCustomOption {
+				cfgStr = lircrc.MPVCommand(a.cfg.MpvSocket, valueEntry.Text)
+			} else {
+				for _, p := range presets {
+					if p.Label == mpvSelect.Selected {
+						cfgStr = p.Command
+						break
+					}
 				}
 			}
 		} else {
@@ -241,7 +275,7 @@ func (a *App) showAssignDialog(presetRemote, presetButton, presetCode string) {
 		}
 		a.reloadData()
 	}, a.win)
-	d.Resize(fyne.NewSize(580, 420))
+	d.Resize(fyne.NewSize(640, 480))
 	d.Show()
 }
 

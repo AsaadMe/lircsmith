@@ -125,17 +125,17 @@ func (m *MockBackend) mockIrrecord(ctx context.Context, path string, update bool
 	go func() {
 		defer close(out)
 		if update {
-			out <- "[MOCK irrecord -u] Updating: " + path
-			out <- "[MOCK irrecord -u] Enter name of new button (e.g. KEY_MUTE), then press it on remote..."
+			out <- "[MOCK irrecord -u] Updating: " + path + "\n"
+			out <- "[MOCK irrecord -u] Enter name of new button (e.g. KEY_MUTE), then press it on remote...\n"
 		} else {
-			out <- "[MOCK irrecord] Output target: " + path
-			out <- "[MOCK irrecord] Press RETURN to start recording..."
+			out <- "[MOCK irrecord] Output target: " + path + "\n"
+			out <- "[MOCK irrecord] Press RETURN to start recording...\n"
 		}
 		<-ctx.Done()
 	}()
 	send := func(input string) error {
 		select {
-		case out <- fmt.Sprintf("[MOCK input] %q received", input):
+		case out <- input:
 		default:
 		}
 		return nil

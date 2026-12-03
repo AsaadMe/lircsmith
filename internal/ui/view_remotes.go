@@ -245,26 +245,27 @@ func (a *App) showIrrecordDialog(existing *lircd.Remote) {
 		nameEntry.Disable()
 	}
 
-	logBox := widget.NewMultiLineEntry()
-	logBox.SetMinRowsVisible(10)
-	logBox.Wrapping = fyne.TextWrapWord
-
-	inputEntry := widget.NewEntry()
-	inputEntry.SetPlaceHolder("Type button name (e.g. KEY_MUTE) or click Enter")
-
 	var cancel context.CancelFunc
 	var sendFn func(string) error
 
-	sendBtn := widget.NewButton("Send", func() {
+	term := newIrrecordTerminal(func(input string) {
 		if sendFn != nil {
-			_ = sendFn(inputEntry.Text)
-			inputEntry.SetText("")
+			_ = sendFn(input)
 		}
 	})
-	enterBtn := widget.NewButton("Enter", func() {
+	term.SetText("Enter a remote name above and click Start. Then click here and type directly into the terminal.\n")
+
+	enterBtn := widget.NewButton("Send Enter", func() {
 		if sendFn != nil {
-			_ = sendFn("")
+			_ = sendFn("\n")
 		}
+		a.win.Canvas().Focus(term)
+	})
+	ctrlCBtn := widget.NewButton("Ctrl+C", func() {
+		if sendFn != nil {
+			_ = sendFn("\x03")
+		}
+		a.win.Canvas().Focus(term)
 	})
 
 	startLabel := "Start irrecord"
@@ -284,9 +285,9 @@ func (a *App) showIrrecordDialog(existing *lircd.Remote) {
 		ctx, cancel = context.WithCancel(context.Background())
 
 		var (
-			outCh <-chan string
-			send  func(string) error
-			err   error
+			outCh  <-chan string
+			send   func(string) error
+			err    error
 			target string
 		)
 		if isUpdate {
@@ -302,23 +303,27 @@ func (a *App) showIrrecordDialog(existing *lircd.Remote) {
 			return
 		}
 		sendFn = send
-		logBox.SetText("Started -> " + target + "\n")
+		term.SetText("Started -> " + target + "\n")
+		a.win.Canvas().Focus(term)
 
 		go func() {
-			for line := range outCh {
-				logBox.SetText(logBox.Text + line + "\n")
-				logBox.CursorRow = strings.Count(logBox.Text, "\n")
+			for chunk := range outCh {
+				term.AppendOutput(chunk)
 			}
 			a.reloadData()
+			a.refreshStatusBar()
 		}()
 	})
 	startBtn.Importance = widget.HighImportance
 
+	hint := widget.NewLabel("Interactive terminal: click inside and type directly (dots appear live).")
+	bottomBar := container.NewBorder(nil, nil, hint, container.NewHBox(enterBtn, ctrlCBtn))
+
 	content := container.NewBorder(
 		container.NewBorder(nil, nil, widget.NewLabel("Remote:"), startBtn, nameEntry),
-		container.NewBorder(nil, nil, nil, container.NewHBox(sendBtn, enterBtn), inputEntry),
+		bottomBar,
 		nil, nil,
-		logBox,
+		term,
 	)
 
 	title := "Add Remote (irrecord)"
@@ -326,12 +331,13 @@ func (a *App) showIrrecordDialog(existing *lircd.Remote) {
 		title = "Record Key for " + existing.Name + " (irrecord -u)"
 	}
 	d := dialog.NewCustom(title, "Close", content, a.win)
-	d.Resize(fyne.NewSize(720, 480))
+	d.Resize(fyne.NewSize(840, 560))
 	d.SetOnClosed(func() {
 		if cancel != nil {
 			cancel()
 		}
 		a.reloadData()
+		a.refreshStatusBar()
 	})
 	d.Show()
 }
@@ -373,6 +379,6 @@ func (a *App) showRawActionChooser() {
 			widget.NewSeparator(),
 			newRemoteBtn,
 		), a.win)
-	d.Resize(fyne.NewSize(480, 260))
+	d.Resize(fyne.NewSize(520, 290))
 	d.Show()
 }

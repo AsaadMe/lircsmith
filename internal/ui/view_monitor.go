@@ -28,7 +28,7 @@ type logEntry struct {
 
 func (a *App) buildMonitorView() fyne.CanvasObject {
 	heroTitle := canvas.NewText("Waiting for IR signal...", color.NRGBA{R: 248, G: 250, B: 252, A: 255})
-	heroTitle.TextSize = 24
+	heroTitle.TextSize = 28
 	heroTitle.TextStyle = fyne.TextStyle{Bold: true}
 
 	heroSub := widget.NewLabel("Press any button on your remote — decoded and raw signals appear automatically.")
