@@ -3,11 +3,9 @@ package ui
 import (
 	"context"
 	"fmt"
-	"image/color"
 	"sync"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
@@ -27,46 +25,29 @@ type logEntry struct {
 }
 
 func (a *App) buildMonitorView() fyne.CanvasObject {
-	heroTitle := canvas.NewText("Waiting for IR signal...", color.NRGBA{R: 248, G: 250, B: 252, A: 255})
-	heroTitle.TextSize = 28
-	heroTitle.TextStyle = fyne.TextStyle{Bold: true}
-
-	heroSub := widget.NewLabel("Press any button on your remote — decoded and raw signals appear automatically.")
-	heroAction := widget.NewLabel("")
-
-	var lastRemote, lastButton, lastCode string
-	var lastIsRaw bool
-	heroAssignBtn := widget.NewButtonWithIcon("Add / Bind...", theme.ContentAddIcon(), func() {
-		if lastIsRaw {
-			a.showRawActionChooser()
-			return
-		}
-		a.showAssignDialog(lastRemote, lastButton, lastCode)
-	})
-	heroAssignBtn.Importance = widget.HighImportance
-	heroAssignBtn.Hide()
-
-	heroBox := container.NewPadded(container.NewBorder(
-		nil, nil, nil, container.NewCenter(heroAssignBtn),
-		container.NewVBox(heroTitle, heroSub, heroAction),
-	))
-	heroBg := canvas.NewRectangle(color.NRGBA{R: 27, G: 33, B: 46, A: 255})
-	heroBg.CornerRadius = 8
-	heroPanel := container.NewStack(heroBg, heroBox)
-
 	var events []logEntry
 	var eventsMu sync.Mutex
 	selectedRow := -1
 
-	addSelectedBtn := widget.NewButtonWithIcon("Add / Bind Selected", theme.ContentAddIcon(), func() {
+	var addSelectedBtn *widget.Button
+	setAddBtnActive := func(active bool) {
+		if addSelectedBtn == nil {
+			return
+		}
+		if active {
+			addSelectedBtn.Importance = widget.HighImportance
+			addSelectedBtn.Enable()
+		} else {
+			addSelectedBtn.Importance = widget.MediumImportance
+			addSelectedBtn.Disable()
+		}
+		addSelectedBtn.Refresh()
+	}
+
+	addSelectedBtn = widget.NewButtonWithIcon("Add / Bind Selected", theme.ContentAddIcon(), func() {
 		eventsMu.Lock()
 		if selectedRow < 0 || selectedRow >= len(events) {
 			eventsMu.Unlock()
-			if lastIsRaw {
-				a.showRawActionChooser()
-				return
-			}
-			a.showAssignDialog(lastRemote, lastButton, lastCode)
 			return
 		}
 		e := events[selectedRow]
@@ -77,6 +58,7 @@ func (a *App) buildMonitorView() fyne.CanvasObject {
 		}
 		a.showAssignDialog(e.remote, e.button, e.code)
 	})
+	setAddBtnActive(false)
 
 	eventList := widget.NewList(
 		func() int {
@@ -114,7 +96,17 @@ func (a *App) buildMonitorView() fyne.CanvasObject {
 		},
 	)
 	eventList.OnSelected = func(id widget.ListItemID) {
+		eventsMu.Lock()
 		selectedRow = id
+		valid := id >= 0 && id < len(events)
+		eventsMu.Unlock()
+		setAddBtnActive(valid)
+	}
+	eventList.OnUnselected = func(widget.ListItemID) {
+		eventsMu.Lock()
+		selectedRow = -1
+		eventsMu.Unlock()
+		setAddBtnActive(false)
 	}
 
 	listenStatus := widget.NewLabel("● Listening (decoded + raw)")
@@ -165,28 +157,10 @@ func (a *App) buildMonitorView() fyne.CanvasObject {
 					listenStatus.SetText("● Listening  ·  " + e.RawLine)
 					continue
 				case backend.EventDecoded:
-					lastIsRaw = false
-					lastRemote = e.Remote
-					lastButton = e.Button
-					lastCode = e.Code
-					heroTitle.Text = fmt.Sprintf("%s · %s", e.Remote, e.Button)
-					heroTitle.Refresh()
-
-					sub := fmt.Sprintf("Code: %s   ·   Repeat: %d", e.Code, e.Repeat)
-					if e.RawLine != "" {
-						sub += "   ·   " + e.RawLine
-					}
-					heroSub.SetText(sub)
-
 					actText := "Unbound"
 					if b := a.findBindingForButton(e.Remote, e.Button); b != nil {
 						actText = b.Summary()
-						heroAction.SetText("Action: " + actText)
-					} else {
-						heroAction.SetText("No action bound yet")
 					}
-					heroAssignBtn.SetText("Add / Bind...")
-					heroAssignBtn.Show()
 
 					sig := fmt.Sprintf("%s · %s (%s)", e.Remote, e.Button, e.Code)
 					if e.RawLine != "" {
@@ -204,17 +178,6 @@ func (a *App) buildMonitorView() fyne.CanvasObject {
 						action: actText,
 					}}, events...)
 				default:
-					lastIsRaw = true
-					lastRemote = ""
-					lastButton = ""
-					lastCode = ""
-					heroTitle.Text = "Raw IR Signal"
-					heroTitle.Refresh()
-					heroSub.SetText(e.RawLine)
-					heroAction.SetText("Unrecognized button — add to an existing remote or record a new remote")
-					heroAssignBtn.SetText("Record Key / Remote...")
-					heroAssignBtn.Show()
-
 					eventsMu.Lock()
 					events = append([]logEntry{{
 						time:   ts,
@@ -226,6 +189,22 @@ func (a *App) buildMonitorView() fyne.CanvasObject {
 
 				if len(events) > 100 {
 					events = events[:100]
+				}
+				if selectedRow >= 0 {
+					selectedRow++
+					if selectedRow >= len(events) {
+						selectedRow = -1
+						eventsMu.Unlock()
+						eventList.UnselectAll()
+						setAddBtnActive(false)
+						eventList.Refresh()
+						continue
+					}
+					row := selectedRow
+					eventsMu.Unlock()
+					eventList.Select(row)
+					eventList.Refresh()
+					continue
 				}
 				eventsMu.Unlock()
 				eventList.Refresh()
@@ -248,6 +227,7 @@ func (a *App) buildMonitorView() fyne.CanvasObject {
 		selectedRow = -1
 		eventsMu.Unlock()
 		eventList.UnselectAll()
+		setAddBtnActive(false)
 		eventList.Refresh()
 	})
 	clearBtn.Importance = widget.LowImportance
@@ -293,6 +273,6 @@ func (a *App) buildMonitorView() fyne.CanvasObject {
 
 	startListening()
 
-	top := container.NewVBox(controls, heroPanel)
+	top := container.NewVBox(controls, widget.NewSeparator())
 	return container.NewBorder(top, footer, nil, nil, eventList)
 }
