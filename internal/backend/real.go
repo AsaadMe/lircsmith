@@ -7,12 +7,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"lircsmith/internal/config"
+	"lircsmith/internal/lircd"
 )
 
 // RealBackend interacts with local irw, mode2, irrecord, and systemctl.
@@ -353,15 +355,24 @@ func (b *RealBackend) RunIrrecordUpdate(ctx context.Context, existingPath string
 }
 
 func (b *RealBackend) runIrrecordArgs(ctx context.Context, args ...string) (<-chan string, func(string) error, error) {
-	wasLircdActive := isSystemdActive("lircd")
+	if b.cfg.LircdDir != "" {
+		probe, err := os.CreateTemp(b.cfg.LircdDir, ".lircsmith-write-check-*")
+		if err != nil {
+			return nil, nil, fmt.Errorf("cannot write to %s (%v) — run with: sudo -E lircsmith", b.cfg.LircdDir, err)
+		}
+		_ = probe.Close()
+		_ = os.Remove(probe.Name())
+	}
+
 	wasIrexecActive := isSystemdActive("irexec")
-	if wasLircdActive {
+	if isSystemdActive("lircd") {
 		if out, err := exec.Command("systemctl", "stop", "lircd").CombinedOutput(); err != nil {
 			return nil, nil, fmt.Errorf("failed to stop lircd (try running: sudo -E lircsmith): %v (%s)", err, strings.TrimSpace(string(out)))
 		}
 	}
 
 	restoreServices := func() {
+		b.finalizeDefaultIrrecordFile()
 		// Always restart/start lircd so newly recorded remotes are loaded.
 		_ = exec.Command("systemctl", "restart", "lircd").Run()
 		if wasIrexecActive {
@@ -385,6 +396,11 @@ func (b *RealBackend) runIrrecordArgs(ctx context.Context, args ...string) (<-ch
 		if info, err := os.Stat(b.cfg.LircdDir); err == nil && info.IsDir() {
 			cmd.Dir = b.cfg.LircdDir
 		}
+	}
+	// Prevent LIRC's drop_root_privileges() from dropping back to SUDO_USER when
+	// lircsmith is launched with `sudo -E`, which would block writing /etc/lirc/lircd.conf.d.
+	if os.Geteuid() == 0 {
+		cmd.Env = rootChildEnv(os.Environ())
 	}
 
 	stdin, err := cmd.StdinPipe()
@@ -472,4 +488,38 @@ func (b *RealBackend) RunCommand(cmdStr string) (string, error) {
 
 func isSystemdActive(name string) bool {
 	return exec.Command("systemctl", "is-active", "--quiet", name).Run() == nil
+}
+
+func rootChildEnv(base []string) []string {
+	out := make([]string, 0, len(base)+3)
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		switch k {
+		case "SUDO_USER", "SUDO_UID", "SUDO_GID", "USER", "LOGNAME", "HOME":
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "USER=root", "LOGNAME=root", "HOME=/root")
+}
+
+// finalizeDefaultIrrecordFile renames irrecord's default "irrecord.lircd.conf"
+// to "<remote_name>.lircd.conf" after recording finishes, or removes it if empty.
+func (b *RealBackend) finalizeDefaultIrrecordFile() {
+	if b.cfg.LircdDir == "" {
+		return
+	}
+	defPath := filepath.Join(b.cfg.LircdDir, "irrecord.lircd.conf")
+	if _, err := os.Stat(defPath); err != nil {
+		return
+	}
+	remotes, err := lircd.ParseFile(defPath)
+	if err != nil || len(remotes) == 0 || strings.TrimSpace(remotes[0].Name) == "" {
+		_ = os.Remove(defPath)
+		return
+	}
+	target := filepath.Join(b.cfg.LircdDir, remotes[0].Name+".lircd.conf")
+	if target != defPath {
+		_ = os.Rename(defPath, target)
+	}
 }
