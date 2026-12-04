@@ -37,5 +37,8 @@ func resolveUserHome() string {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		return home
 	}
-	return "/home/pi"
+	if os.Geteuid() == 0 {
+		return "/root"
+	}
+	return "."
 }

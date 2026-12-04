@@ -60,7 +60,7 @@ func TestParseAndWriteLircrc(t *testing.T) {
 		Binding{
 			Prog:   "irexec",
 			Button: "KEY_POWER",
-			Config: BuildConfig(ActionBashScript, "/home/pi/scripts/sleep.sh"),
+			Config: BuildConfig(ActionBashScript, "/usr/local/bin/sleep.sh"),
 		},
 	)
 
@@ -81,7 +81,7 @@ func TestParseAndWriteLircrc(t *testing.T) {
 	if reloaded[4].ActionType != ActionLaunchApp || reloaded[4].ActionValue != "vlc" {
 		t.Fatalf("unexpected launch app detection: %+v", reloaded[4])
 	}
-	if reloaded[5].ActionType != ActionBashScript || reloaded[5].ActionValue != "/home/pi/scripts/sleep.sh" {
+	if reloaded[5].ActionType != ActionBashScript || reloaded[5].ActionValue != "/usr/local/bin/sleep.sh" {
 		t.Fatalf("unexpected script detection: %+v", reloaded[5])
 	}
 
