@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -94,6 +93,14 @@ func (a *App) buildRemotesView() fyne.CanvasObject {
 	}
 
 	a.onReload = append(a.onReload, func() {
+		if selectedRemoteIdx >= len(a.remotes) {
+			selectedRemoteIdx = -1
+			selectedBtnIdx = -1
+			remoteTitle.SetText("Select a remote")
+		}
+		if selectedRemoteIdx < 0 && len(a.remotes) > 0 {
+			remoteList.Select(0)
+		}
 		remoteList.Refresh()
 		buttonList.Refresh()
 	})
@@ -109,7 +116,7 @@ func (a *App) buildRemotesView() fyne.CanvasObject {
 			return
 		}
 		a.remotes[selectedRemoteIdx].FilePath = savedPath
-		a.reloadData()
+		a.applyChanges(true)
 	}
 
 	addBtn := widget.NewButtonWithIcon("Add Key", theme.ContentAddIcon(), func() {
@@ -202,7 +209,7 @@ func (a *App) buildRemotesView() fyne.CanvasObject {
 				remoteTitle.SetText("Select a remote")
 				remoteList.UnselectAll()
 				buttonList.UnselectAll()
-				a.reloadData()
+				a.applyChanges(true)
 			}, a.win)
 	})
 	removeRemoteBtn.Importance = widget.LowImportance
@@ -238,12 +245,6 @@ func (a *App) buildRemotesView() fyne.CanvasObject {
 
 func (a *App) showIrrecordDialog(existing *lircd.Remote) {
 	isUpdate := existing != nil
-	nameEntry := widget.NewEntry()
-	nameEntry.SetPlaceHolder("e.g. sharp")
-	if isUpdate {
-		nameEntry.SetText(existing.Name)
-		nameEntry.Disable()
-	}
 
 	var cancel context.CancelFunc
 	var sendFn func(string) error
@@ -253,31 +254,17 @@ func (a *App) showIrrecordDialog(existing *lircd.Remote) {
 			_ = sendFn(input)
 		}
 	})
-	term.SetText("Enter a remote name above and click Start. Then click here and type directly into the terminal.\n")
-
-	enterBtn := widget.NewButton("Send Enter", func() {
-		if sendFn != nil {
-			_ = sendFn("\n")
-		}
-		a.win.Canvas().Focus(term)
-	})
-	ctrlCBtn := widget.NewButton("Ctrl+C", func() {
-		if sendFn != nil {
-			_ = sendFn("\x03")
-		}
-		a.win.Canvas().Focus(term)
-	})
+	if isUpdate {
+		term.SetText("Click Start Recording Key, then click here and type directly into the terminal.\n")
+	} else {
+		term.SetText("Click Start irrecord, then click here and follow the prompts (irrecord will ask for the remote name).\n")
+	}
 
 	startLabel := "Start irrecord"
 	if isUpdate {
 		startLabel = "Start Recording Key"
 	}
 	startBtn := widget.NewButtonWithIcon(startLabel, theme.MediaRecordIcon(), func() {
-		name := strings.TrimSpace(nameEntry.Text)
-		if name == "" {
-			dialog.ShowInformation("Remote Name Required", "Enter a remote name before starting irrecord.", a.win)
-			return
-		}
 		if cancel != nil {
 			cancel()
 		}
@@ -285,17 +272,14 @@ func (a *App) showIrrecordDialog(existing *lircd.Remote) {
 		ctx, cancel = context.WithCancel(context.Background())
 
 		var (
-			outCh  <-chan string
-			send   func(string) error
-			err    error
-			target string
+			outCh <-chan string
+			send  func(string) error
+			err   error
 		)
 		if isUpdate {
-			target = existing.FilePath
-			outCh, send, err = a.backend.RunIrrecordUpdate(ctx, target)
+			outCh, send, err = a.backend.RunIrrecordUpdate(ctx, existing.FilePath)
 		} else {
-			target = filepath.Join(a.cfg.LircdDir, name+".lircd.conf")
-			outCh, send, err = a.backend.RunIrrecord(ctx, target)
+			outCh, send, err = a.backend.RunIrrecord(ctx, "")
 		}
 		if err != nil {
 			cancel()
@@ -303,7 +287,11 @@ func (a *App) showIrrecordDialog(existing *lircd.Remote) {
 			return
 		}
 		sendFn = send
-		term.SetText("Started -> " + target + "\n")
+		if isUpdate {
+			term.SetText("Started -> " + existing.FilePath + "\n")
+		} else {
+			term.SetText("Started in " + a.cfg.LircdDir + "\n")
+		}
 		a.win.Canvas().Focus(term)
 
 		go func() {
@@ -316,12 +304,18 @@ func (a *App) showIrrecordDialog(existing *lircd.Remote) {
 	})
 	startBtn.Importance = widget.HighImportance
 
-	hint := widget.NewLabel("Interactive terminal: click inside and type directly (dots appear live).")
-	bottomBar := container.NewBorder(nil, nil, hint, container.NewHBox(enterBtn, ctrlCBtn))
+	var header fyne.CanvasObject
+	if isUpdate {
+		header = container.NewBorder(nil, nil, widget.NewLabel("Remote: "+existing.Name), startBtn)
+	} else {
+		header = container.NewBorder(nil, nil, widget.NewLabel("Output dir: "+a.cfg.LircdDir), startBtn)
+	}
+
+	hint := widget.NewLabel("Interactive terminal: click inside and type directly (Enter, button names, Ctrl+C).")
 
 	content := container.NewBorder(
-		container.NewBorder(nil, nil, widget.NewLabel("Remote:"), startBtn, nameEntry),
-		bottomBar,
+		header,
+		hint,
 		nil, nil,
 		term,
 	)

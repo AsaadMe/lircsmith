@@ -40,34 +40,53 @@ func (b *RealBackend) StreamAll(ctx context.Context) (<-chan IREvent, error) {
 
 	var wg sync.WaitGroup
 
-	// 1. Decoded stream via irw
-	irwCmd := exec.CommandContext(ctx, "irw")
-	irwOut, irwErr := irwCmd.StdoutPipe()
-	if irwErr == nil && irwCmd.Start() == nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer irwCmd.Wait()
-			scanner := bufio.NewScanner(irwOut)
-			for scanner.Scan() {
-				line := strings.TrimSpace(scanner.Text())
-				if line == "" {
-					continue
+	// 1. Decoded stream via irw (auto-reconnects if lircd restarts)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		warned := false
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			irwCmd := exec.CommandContext(ctx, "irw")
+			irwOut, irwErr := irwCmd.StdoutPipe()
+			if irwErr == nil && irwCmd.Start() == nil {
+				warned = false
+				scanner := bufio.NewScanner(irwOut)
+				for scanner.Scan() {
+					line := strings.TrimSpace(scanner.Text())
+					if line == "" {
+						continue
+					}
+					select {
+					case decCh <- parseIrwLine(line):
+					case <-ctx.Done():
+						_ = irwCmd.Wait()
+						return
+					}
 				}
+				_ = irwCmd.Wait()
+			} else if !warned {
+				warned = true
 				select {
-				case decCh <- parseIrwLine(line):
+				case out <- IREvent{
+					Timestamp: time.Now(),
+					Kind:      EventStatus,
+					RawLine:   "irw unavailable (is lircd running?)",
+				}:
 				case <-ctx.Done():
 					return
 				}
 			}
-		}()
-	} else {
-		out <- IREvent{
-			Timestamp: time.Now(),
-			Kind:      EventStatus,
-			RawLine:   "irw unavailable (is lircd running?)",
+
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
 		}
-	}
+	}()
 
 	// 2. Raw stream via mode2 (ignores timeout gap markers, coalesces pulse/space bursts)
 	mode2Cmd := exec.CommandContext(ctx, "mode2", "-d", b.cfg.Device)
@@ -322,11 +341,15 @@ func parseIrwLine(line string) IREvent {
 }
 
 func (b *RealBackend) RunIrrecord(ctx context.Context, outputPath string) (<-chan string, func(string) error, error) {
-	return b.runIrrecordArgs(ctx, "-d", b.cfg.Device, outputPath)
+	args := []string{"--disable-namespace", "-d", b.cfg.Device}
+	if outputPath != "" {
+		args = append(args, outputPath)
+	}
+	return b.runIrrecordArgs(ctx, args...)
 }
 
 func (b *RealBackend) RunIrrecordUpdate(ctx context.Context, existingPath string) (<-chan string, func(string) error, error) {
-	return b.runIrrecordArgs(ctx, "-u", "-d", b.cfg.Device, existingPath)
+	return b.runIrrecordArgs(ctx, "--disable-namespace", "-u", "-d", b.cfg.Device, existingPath)
 }
 
 func (b *RealBackend) runIrrecordArgs(ctx context.Context, args ...string) (<-chan string, func(string) error, error) {
@@ -339,9 +362,8 @@ func (b *RealBackend) runIrrecordArgs(ctx context.Context, args ...string) (<-ch
 	}
 
 	restoreServices := func() {
-		if wasLircdActive {
-			_ = exec.Command("systemctl", "start", "lircd").Run()
-		}
+		// Always restart/start lircd so newly recorded remotes are loaded.
+		_ = exec.Command("systemctl", "restart", "lircd").Run()
 		if wasIrexecActive {
 			_ = exec.Command("systemctl", "restart", "irexec").Run()
 		}
@@ -358,6 +380,11 @@ func (b *RealBackend) runIrrecordArgs(ctx context.Context, args ...string) (<-ch
 		cmd = exec.CommandContext(ctx, "script", "-qefc", cmdStr, "/dev/null")
 	} else {
 		cmd = exec.CommandContext(ctx, "irrecord", args...)
+	}
+	if b.cfg.LircdDir != "" {
+		if info, err := os.Stat(b.cfg.LircdDir); err == nil && info.IsDir() {
+			cmd.Dir = b.cfg.LircdDir
+		}
 	}
 
 	stdin, err := cmd.StdinPipe()

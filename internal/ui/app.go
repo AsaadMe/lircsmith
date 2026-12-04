@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image/color"
 	"net/url"
+	"os"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -109,6 +110,20 @@ func (a *App) reloadData() {
 	for _, fn := range a.onReload {
 		fn()
 	}
+}
+
+// applyChanges reloads data and restarts affected services automatically
+// when running as root (or in mock mode) so edits take effect immediately.
+func (a *App) applyChanges(restartLircd bool) {
+	if a.backend.IsMock() || os.Geteuid() == 0 {
+		if restartLircd {
+			_ = a.backend.RestartService("lircd")
+		} else {
+			_ = a.backend.RestartService("irexec")
+		}
+	}
+	a.reloadData()
+	a.refreshStatusBar()
 }
 
 func (a *App) refreshStatusBar() {

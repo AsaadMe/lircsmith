@@ -216,23 +216,37 @@ func (a *App) showAssignDialog(presetRemote, presetButton, presetCode string) {
 			return
 		}
 
-		// 1. Save button to remote .lircd.conf if remote & hex code are provided.
+		// 1. Save or rename button in remote .lircd.conf if remote & hex code are provided.
+		remoteChanged := false
 		if remName != "" && hexCode != "" {
-			a.upsertRemoteButton(remName, btnName, hexCode)
+			a.upsertRemoteButton(remName, presetButton, btnName, hexCode)
+			remoteChanged = true
 		}
 
-		// 2. Save or remove action binding in ~/.lircrc.
+		// 2. Save, rename, or remove action binding in ~/.lircrc.
 		at := actionSelect.Selected
 		existingIdx := a.findBindingIndex(remName, btnName)
+		oldIdx := -1
+		if presetButton != "" && presetButton != btnName {
+			oldIdx = a.findBindingIndex(presetRemote, presetButton)
+			if oldIdx < 0 && remName != presetRemote {
+				oldIdx = a.findBindingIndex(remName, presetButton)
+			}
+		}
+
 		if at == actionNone {
-			if existingIdx >= 0 {
-				a.bindings = append(a.bindings[:existingIdx], a.bindings[existingIdx+1:]...)
+			removeIdx := existingIdx
+			if removeIdx < 0 {
+				removeIdx = oldIdx
+			}
+			if removeIdx >= 0 {
+				a.bindings = append(a.bindings[:removeIdx], a.bindings[removeIdx+1:]...)
 				if err := lircrc.WriteFile(a.cfg.LircrcPath, a.bindings); err != nil {
 					dialog.ShowError(err, a.win)
 					return
 				}
 			}
-			a.reloadData()
+			a.applyChanges(remoteChanged)
 			return
 		}
 
@@ -252,7 +266,7 @@ func (a *App) showAssignDialog(presetRemote, presetButton, presetCode string) {
 			cfgStr = lircrc.BuildConfig(lircrc.ActionType(at), valueEntry.Text)
 		}
 		if cfgStr == "" {
-			a.reloadData()
+			a.applyChanges(remoteChanged)
 			return
 		}
 
@@ -266,6 +280,11 @@ func (a *App) showAssignDialog(presetRemote, presetButton, presetCode string) {
 
 		if existingIdx >= 0 {
 			a.bindings[existingIdx] = b
+			if oldIdx >= 0 && oldIdx != existingIdx {
+				a.bindings = append(a.bindings[:oldIdx], a.bindings[oldIdx+1:]...)
+			}
+		} else if oldIdx >= 0 {
+			a.bindings[oldIdx] = b
 		} else {
 			a.bindings = append(a.bindings, b)
 		}
@@ -273,13 +292,13 @@ func (a *App) showAssignDialog(presetRemote, presetButton, presetCode string) {
 			dialog.ShowError(err, a.win)
 			return
 		}
-		a.reloadData()
+		a.applyChanges(remoteChanged)
 	}, a.win)
 	d.Resize(fyne.NewSize(640, 480))
 	d.Show()
 }
 
-func (a *App) upsertRemoteButton(remoteName, buttonName, hexCode string) {
+func (a *App) upsertRemoteButton(remoteName, oldButtonName, buttonName, hexCode string) {
 	var target *lircd.Remote
 	for i := range a.remotes {
 		if a.remotes[i].Name == remoteName {
@@ -301,6 +320,22 @@ func (a *App) upsertRemoteButton(remoteName, buttonName, hexCode string) {
 			dialog.ShowError(err, a.win)
 		}
 		return
+	}
+
+	if oldButtonName != "" && oldButtonName != buttonName {
+		if oldIdx, oldBtn := target.FindButton(oldButtonName); oldBtn != nil {
+			if _, dup := target.FindButton(buttonName); dup != nil {
+				dup.Code = hexCode
+				target.Codes = append(target.Codes[:oldIdx], target.Codes[oldIdx+1:]...)
+			} else {
+				oldBtn.Name = buttonName
+				oldBtn.Code = hexCode
+			}
+			if _, err := lircd.SaveRemote(a.cfg.LircdDir, *target); err != nil {
+				dialog.ShowError(err, a.win)
+			}
+			return
+		}
 	}
 
 	if _, existing := target.FindButton(buttonName); existing != nil {

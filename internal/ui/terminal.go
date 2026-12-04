@@ -91,6 +91,15 @@ func (t *irrecordTerminal) TypedKey(ev *fyne.KeyEvent) {
 	}
 }
 
+func (t *irrecordTerminal) TypedShortcut(s fyne.Shortcut) {
+	if t.onInput == nil {
+		return
+	}
+	if _, ok := s.(*fyne.ShortcutCopy); ok {
+		t.onInput("\x03")
+	}
+}
+
 func (t *irrecordTerminal) SetText(s string) {
 	t.mu.Lock()
 	t.text = s
