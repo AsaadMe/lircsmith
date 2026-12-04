@@ -3,7 +3,9 @@ package lircrc
 import (
 	"bufio"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -111,7 +113,33 @@ func WriteFile(path string, bindings []Binding) error {
 	if err := os.WriteFile(tmp, []byte(b.String()), 0644); err != nil {
 		return err
 	}
+	chownToSudoUser(tmp)
 	return os.Rename(tmp, path)
+}
+
+// chownToSudoUser preserves the invoking desktop user's ownership of ~/.lircrc
+// when lircsmith is run under sudo.
+func chownToSudoUser(path string) {
+	if os.Geteuid() != 0 {
+		return
+	}
+	if uidStr, gidStr := os.Getenv("SUDO_UID"), os.Getenv("SUDO_GID"); uidStr != "" && gidStr != "" {
+		uid, err1 := strconv.Atoi(uidStr)
+		gid, err2 := strconv.Atoi(gidStr)
+		if err1 == nil && err2 == nil {
+			_ = os.Chown(path, uid, gid)
+			return
+		}
+	}
+	if sudoUser := os.Getenv("SUDO_USER"); sudoUser != "" && sudoUser != "root" {
+		if u, err := user.Lookup(sudoUser); err == nil {
+			uid, err1 := strconv.Atoi(u.Uid)
+			gid, err2 := strconv.Atoi(u.Gid)
+			if err1 == nil && err2 == nil {
+				_ = os.Chown(path, uid, gid)
+			}
+		}
+	}
 }
 
 func splitKeyVal(line string) (string, string, bool) {

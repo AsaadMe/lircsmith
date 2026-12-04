@@ -28,9 +28,11 @@ type App struct {
 	remotes  []lircd.Remote
 	bindings []lircrc.Binding
 
-	tabs        *container.AppTabs
-	statusLabel *widget.Label
-	onReload    []func()
+	tabs          *container.AppTabs
+	statusLabel   *widget.Label
+	onReload      []func()
+	pauseMonitor  func() bool
+	resumeMonitor func()
 }
 
 // Run initializes and displays the lircsmith GUI.

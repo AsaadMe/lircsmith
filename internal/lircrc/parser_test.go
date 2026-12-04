@@ -84,4 +84,14 @@ func TestParseAndWriteLircrc(t *testing.T) {
 	if reloaded[5].ActionType != ActionBashScript || reloaded[5].ActionValue != "/home/pi/scripts/sleep.sh" {
 		t.Fatalf("unexpected script detection: %+v", reloaded[5])
 	}
+
+	customSocket := Binding{
+		Prog:   "irexec",
+		Button: "KEY_EXIT",
+		Config: MPVCommand("/run/user/1000/mpvsocket", `{"command": ["quit"] }`),
+	}
+	customSocket.ActionType, customSocket.ActionValue = DetectAction(customSocket.Config)
+	if got := customSocket.Summary(); got != "MPV: Quit / Exit mpv" {
+		t.Fatalf("expected MPV: Quit / Exit mpv for custom socket, got %q", got)
+	}
 }

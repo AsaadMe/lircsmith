@@ -272,6 +272,18 @@ func (a *App) buildMonitorView() fyne.CanvasObject {
 	}
 
 	startListening()
+	a.pauseMonitor = func() bool {
+		if cancelListen == nil {
+			return false
+		}
+		stopListening()
+		return true
+	}
+	a.resumeMonitor = func() {
+		if cancelListen == nil {
+			startListening()
+		}
+	}
 
 	top := container.NewVBox(controls, widget.NewSeparator())
 	return container.NewBorder(top, footer, nil, nil, eventList)

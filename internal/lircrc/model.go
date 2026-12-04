@@ -154,8 +154,10 @@ func DetectAction(cfg string) (ActionType, string) {
 func (b Binding) Summary() string {
 	switch b.ActionType {
 	case ActionMPV:
+		cfgTrimmed := strings.TrimSpace(b.Config)
+		cfgJSON := ExtractMPVJSON(cfgTrimmed)
 		for _, p := range MPVPresets("") {
-			if p.Command == strings.TrimSpace(b.Config) {
+			if p.Command == cfgTrimmed || (cfgJSON != "" && ExtractMPVJSON(p.Command) == cfgJSON) {
 				return "MPV: " + p.Label
 			}
 		}

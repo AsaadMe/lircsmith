@@ -121,6 +121,7 @@ func (a *App) showAssignDialog(presetRemote, presetButton, presetCode string) {
 
 	var items []*widget.FormItem
 	var captureCancel context.CancelFunc
+	var resumeMon bool
 
 	// When adding a brand-new key to an existing remote (no preset button/code),
 	// automatically listen on mode2 and decode the pressed button's hex code.
@@ -138,6 +139,10 @@ func (a *App) showAssignDialog(presetRemote, presetButton, presetCode string) {
 			}
 		}
 
+		if a.pauseMonitor != nil {
+			resumeMon = a.pauseMonitor()
+		}
+
 		captureStatus.SetText("● Listening... Press the new key on your remote")
 		ctx, cancel := context.WithCancel(context.Background())
 		captureCancel = cancel
@@ -145,7 +150,9 @@ func (a *App) showAssignDialog(presetRemote, presetButton, presetCode string) {
 		if targetRemote != nil {
 			if ch, err := a.backend.StreamRawBursts(ctx); err == nil {
 				go func() {
+					gotBurst := false
 					for burst := range ch {
+						gotBurst = true
 						hexCode, decErr := lircd.DecodeBurst(*targetRemote, burst)
 						if decErr != nil {
 							captureStatus.SetText("Could not decode burst — press again, or type hex manually")
@@ -153,6 +160,9 @@ func (a *App) showAssignDialog(presetRemote, presetButton, presetCode string) {
 						}
 						codeEntry.SetText(hexCode)
 						captureStatus.SetText("✓ Detected " + hexCode + " — enter Button Name & Action, then Save")
+					}
+					if ctx.Err() == nil && !gotBurst {
+						captureStatus.SetText("Live capture unavailable (device busy — enter hex manually)")
 					}
 				}()
 			} else {
@@ -205,6 +215,9 @@ func (a *App) showAssignDialog(presetRemote, presetButton, presetCode string) {
 	d := dialog.NewForm(title, "Save", "Cancel", items, func(ok bool) {
 		if captureCancel != nil {
 			captureCancel()
+		}
+		if resumeMon && a.resumeMonitor != nil {
+			a.resumeMonitor()
 		}
 		if !ok {
 			return
@@ -275,6 +288,19 @@ func (a *App) showAssignDialog(presetRemote, presetButton, presetCode string) {
 			Remote: remName,
 			Button: btnName,
 			Config: cfgStr,
+		}
+		targetIdx := existingIdx
+		if targetIdx < 0 {
+			targetIdx = oldIdx
+		}
+		if targetIdx >= 0 {
+			prev := a.bindings[targetIdx]
+			if prev.Prog != "" {
+				b.Prog = prev.Prog
+			}
+			b.Repeat = prev.Repeat
+			b.Delay = prev.Delay
+			b.ExtraLines = prev.ExtraLines
 		}
 		b.ActionType, b.ActionValue = lircrc.DetectAction(b.Config)
 

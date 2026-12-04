@@ -8,25 +8,23 @@ import (
 
 // Config holds file paths and runtime options for lircsmith.
 type Config struct {
-	LircdDir        string
-	LircOptionsPath string
-	LircrcPath      string
-	Device          string
-	MpvSocket       string
-	MockMode        bool
+	LircdDir   string
+	LircrcPath string
+	Device     string
+	MpvSocket  string
+	MockMode   bool
 }
 
-// DefaultConfig returns standard Raspberry Pi LIRC paths, resolving the
+// DefaultConfig returns standard Linux LIRC paths, resolving the
 // invoking desktop user's home directory when run under sudo.
 func DefaultConfig() Config {
 	home := resolveUserHome()
 	return Config{
-		LircdDir:        "/etc/lirc/lircd.conf.d",
-		LircOptionsPath: "/etc/lirc/lirc_options.conf",
-		LircrcPath:      filepath.Join(home, ".lircrc"),
-		Device:          "/dev/lirc0",
-		MpvSocket:       "/tmp/mpvsocket",
-		MockMode:        false,
+		LircdDir:   "/etc/lirc/lircd.conf.d",
+		LircrcPath: filepath.Join(home, ".lircrc"),
+		Device:     "/dev/lirc0",
+		MpvSocket:  "/tmp/mpvsocket",
+		MockMode:   false,
 	}
 }
 

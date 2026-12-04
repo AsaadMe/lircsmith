@@ -119,6 +119,16 @@ func (a *App) buildRemotesView() fyne.CanvasObject {
 		a.applyChanges(true)
 	}
 
+	recordKeyBtn := widget.NewButtonWithIcon("Record", theme.MediaRecordIcon(), func() {
+		if selectedRemoteIdx < 0 || selectedRemoteIdx >= len(a.remotes) {
+			dialog.ShowInformation("Select Remote", "Select a remote first.", a.win)
+			return
+		}
+		r := a.remotes[selectedRemoteIdx]
+		a.showIrrecordDialog(&r)
+	})
+	recordKeyBtn.Importance = widget.LowImportance
+
 	addBtn := widget.NewButtonWithIcon("Add Key", theme.ContentAddIcon(), func() {
 		if selectedRemoteIdx < 0 || selectedRemoteIdx >= len(a.remotes) {
 			dialog.ShowInformation("Select Remote", "Select a remote first.", a.win)
@@ -204,6 +214,23 @@ func (a *App) buildRemotesView() fyne.CanvasObject {
 					dialog.ShowError(err, a.win)
 					return
 				}
+
+				filtered := a.bindings[:0]
+				removedBinding := false
+				for _, b := range a.bindings {
+					if b.Remote == r.Name {
+						removedBinding = true
+						continue
+					}
+					filtered = append(filtered, b)
+				}
+				if removedBinding {
+					a.bindings = filtered
+					if err := lircrc.WriteFile(a.cfg.LircrcPath, a.bindings); err != nil {
+						dialog.ShowError(err, a.win)
+					}
+				}
+
 				selectedRemoteIdx = -1
 				selectedBtnIdx = -1
 				remoteTitle.SetText("Select a remote")
@@ -230,7 +257,7 @@ func (a *App) buildRemotesView() fyne.CanvasObject {
 		container.NewBorder(
 			nil, nil,
 			remoteTitle,
-			container.NewHBox(addBtn, bindBtn, testBtn, deleteBtn),
+			container.NewHBox(addBtn, recordKeyBtn, bindBtn, testBtn, deleteBtn),
 		),
 		widget.NewSeparator(),
 		colHeader,
@@ -248,6 +275,7 @@ func (a *App) showIrrecordDialog(existing *lircd.Remote) {
 
 	var cancel context.CancelFunc
 	var sendFn func(string) error
+	var resumeMon bool
 
 	term := newIrrecordTerminal(func(input string) {
 		if sendFn != nil {
@@ -268,6 +296,9 @@ func (a *App) showIrrecordDialog(existing *lircd.Remote) {
 		if cancel != nil {
 			cancel()
 		}
+		if !resumeMon && a.pauseMonitor != nil {
+			resumeMon = a.pauseMonitor()
+		}
 		var ctx context.Context
 		ctx, cancel = context.WithCancel(context.Background())
 
@@ -283,6 +314,10 @@ func (a *App) showIrrecordDialog(existing *lircd.Remote) {
 		}
 		if err != nil {
 			cancel()
+			if resumeMon && a.resumeMonitor != nil {
+				a.resumeMonitor()
+				resumeMon = false
+			}
 			dialog.ShowError(err, a.win)
 			return
 		}
@@ -329,6 +364,10 @@ func (a *App) showIrrecordDialog(existing *lircd.Remote) {
 	d.SetOnClosed(func() {
 		if cancel != nil {
 			cancel()
+		}
+		if resumeMon && a.resumeMonitor != nil {
+			a.resumeMonitor()
+			resumeMon = false
 		}
 		a.reloadData()
 		a.refreshStatusBar()
